@@ -128,6 +128,18 @@ class _Isi extends StatelessWidget {
       children: [
         _KartuRingkasan(pendapatan: pendapatan),
         const SizedBox(height: 20),
+        const Padding(
+          padding: EdgeInsets.only(bottom: 12),
+          child: Text(
+            'Setiap nominal berasal dari order yang sudah kamu selesaikan. '
+            'Cocokkan kode order dan waktu selesainya di bawah ini.',
+            style: TextStyle(
+              fontSize: 12,
+              color: Color(0xFF6B7280),
+              height: 1.4,
+            ),
+          ),
+        ),
         if (belum.isNotEmpty) ..._bagian(context, 'Belum dibayarkan', belum),
         if (sudah.isNotEmpty) ..._bagian(context, 'Sudah dibayarkan', sudah),
       ],
@@ -378,94 +390,100 @@ class _KartuBaris extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color: warna.latar,
-                shape: BoxShape.circle,
-              ),
-              child: Center(
-                child: Icon(layanan.icon, size: 18, color: warna.aksen),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    layanan.nama,
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF111827),
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+            Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: warna.latar,
+                    shape: BoxShape.circle,
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    baris.selesaiPada == null
-                        ? baris.kodeOrder
-                        : '${baris.kodeOrder} · '
-                            'selesai ${formatWaktuRelatif(baris.selesaiPada!)}',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: Color(0xFF6B7280),
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  child: Center(
+                    child: Icon(layanan.icon, size: 18, color: warna.aksen),
                   ),
-                  if (baris.sudahDibayar && baris.dibayarPada != null) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      'Dibayarkan ${formatTanggalJam(baris.dibayarPada!)}',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w500,
-                        color: Color(0xFF00AA13),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        layanan.nama,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF111827),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
-            // Bayaran yang belum dihitung ditulis 'Menunggu', bukan Rp 0.
-            if (baris.menungguRumus)
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 3,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFEF3C7),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: const Text(
-                  'Menunggu',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFFD97706),
+                    ],
                   ),
                 ),
-              )
-            else
+                const SizedBox(width: 10),
+                // Bayaran yang belum dihitung ditulis 'Menunggu', bukan Rp 0.
+                if (baris.menungguRumus)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF3C7),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Text(
+                      'Menunggu',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFFD97706),
+                      ),
+                    ),
+                  )
+                else
+                  Text(
+                    formatRupiah(baris.jumlah),
+                    style: const TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w900,
+                      color: Color(0xFF111827),
+                      letterSpacing: -0.2,
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Dari order ${baris.kodeOrder}',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF374151),
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              baris.selesaiPada == null
+                  ? 'Waktu selesai belum tersedia'
+                  : 'Selesai: ${formatTanggalJam(baris.selesaiPada!)}',
+              style: const TextStyle(fontSize: 11.5, color: Color(0xFF6B7280)),
+            ),
+            if (baris.dibayarPada != null) ...[
+              const SizedBox(height: 3),
               Text(
-                formatRupiah(baris.jumlah),
+                'Dibayarkan: ${formatTanggalJam(baris.dibayarPada!)}',
                 style: const TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w900,
-                  color: Color(0xFF111827),
-                  letterSpacing: -0.2,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF00AA13),
                 ),
               ),
+            ],
           ],
         ),
       ),

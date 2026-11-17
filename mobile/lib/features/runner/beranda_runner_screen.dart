@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../domain/models/order.dart';
+import '../../core/providers/repository_providers.dart';
 import '../../core/providers/runner_providers.dart';
 import '../../core/widgets/bilah_navigasi_bawah.dart';
 import 'order_masuk/order_masuk_screen.dart';
@@ -53,7 +54,12 @@ class _BerandaRunnerScreenState extends ConsumerState<BerandaRunnerScreen> {
       ),
       bottomNavigationBar: BilahNavigasiBawah(
         terpilih: _tab,
-        onPilih: (indeks) => setState(() => _tab = indeks),
+        onPilih: (indeks) {
+          if (indeks == 2 && _tab != 2) {
+            ref.invalidate(pendapatanProvider);
+          }
+          setState(() => _tab = indeks);
+        },
         tujuan: [
           const NavigationDestination(
             icon: Icon(Icons.inbox_outlined),
