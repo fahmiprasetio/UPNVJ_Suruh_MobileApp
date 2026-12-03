@@ -283,8 +283,8 @@ npm run dev
 ```
 
 The API address defaults to `http://localhost:5059` and is overridden with
-`VITE_API_BASE_URL` when the server lives somewhere else. Admins sign in with their phone
-number and password; an account simply needs the admin role.
+`VITE_API_BASE_URL` when the server lives somewhere else. Admins sign in with their NIM or
+phone number and password, like everyone else; an account simply needs the admin role.
 
 ### Android release
 
