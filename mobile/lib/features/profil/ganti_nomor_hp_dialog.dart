@@ -9,24 +9,19 @@ import '../../core/theme/app_theme.dart';
 import '../../domain/models/app_user.dart';
 import '../../core/providers/repository_providers.dart';
 
-/// Dua langkah: nomor HP baru, lalu kode yang dikirim ke nomor itu.
+/// Mengganti nomor HP: nomor baru + password akun, dalam satu langkah.
 ///
 /// ## Kenapa dialog, bukan satu kolom di kartu sunting
 ///
 /// Nama dan alamat di kartu sunting berubah lewat satu isian karena tidak ada
-/// yang perlu dibuktikan selain "ini yang kamu mau" -- server percaya begitu
-/// saja. Nomor HP beda: ia identitas masuk, dan mengubahnya lewat satu kolom
-/// berarti siapa pun yang sempat memegang HP orang lain sebentar bisa
-/// memindahkan akunnya ke nomornya sendiri. Yang harus dibuktikan lebih dulu
-/// kepemilikan nomor barunya, dan pembuktian itu butuh jeda menunggu OTP WhatsApp --
-/// sesuatu yang tidak muat di satu baris kartu yang sama dengan isian lain.
+/// yang perlu dibuktikan selain "ini yang kamu mau". Nomor HP beda: runner dan
+/// admin memakainya untuk menghubungi pemilik akun (dan akun tanpa NIM masuk
+/// dengannya), jadi menggantinya menuntut password. Siapa pun yang sempat
+/// memegang HP orang lain sebentar tidak boleh bisa memindahkan kontak akunnya.
 ///
-/// Dialog terpisah membuat jeda itu jelas: dua langkah, satu tujuan, dan
-/// selesai atau batal begitu ditutup. Bentuknya sengaja meniru `MasukScreen`,
-/// yang juga dua langkah nomor-lalu-kode untuk alasan yang sama persis.
+/// Nomor HP tidak lagi diverifikasi lewat kode OTP; ia cuma kontak.
 ///
-/// Mengembalikan [AppUser] yang baru kalau berhasil, atau `null` kalau
-/// dibatalkan di langkah mana pun.
+/// Mengembalikan [AppUser] yang baru kalau berhasil, atau `null` kalau dibatalkan.
 class GantiNomorHpDialog extends ConsumerStatefulWidget {
   const GantiNomorHpDialog({super.key, required this.noHpSekarang});
 
@@ -36,20 +31,16 @@ class GantiNomorHpDialog extends ConsumerStatefulWidget {
   ConsumerState<GantiNomorHpDialog> createState() => _GantiNomorHpDialogState();
 }
 
-enum _Langkah { nomor, kode }
-
 class _GantiNomorHpDialogState extends ConsumerState<GantiNomorHpDialog>
     with TindakanTerkelola<GantiNomorHpDialog> {
   final _formKey = GlobalKey<FormState>();
   final _noHpController = TextEditingController();
-  final _kodeController = TextEditingController();
-
-  _Langkah _langkah = _Langkah.nomor;
+  final _passwordController = TextEditingController();
 
   @override
   void dispose() {
     _noHpController.dispose();
-    _kodeController.dispose();
+    _passwordController.dispose();
     super.dispose();
   }
 
@@ -65,30 +56,15 @@ class _GantiNomorHpDialogState extends ConsumerState<GantiNomorHpDialog>
     return null;
   }
 
-  Future<void> _kirimKode() => jalankan(_formKey, () async {
-    await ref
-        .read(authRepositoryProvider)
-        .mintaKodeGantiNomor(noHpBaru: _noHpController.text.trim());
-    if (mounted) setState(() => _langkah = _Langkah.kode);
-  });
-
-  Future<void> _konfirmasi() => jalankan(_formKey, () async {
+  Future<void> _simpan() => jalankan(_formKey, () async {
     final user = await ref
         .read(authRepositoryProvider)
-        .konfirmasiGantiNomor(
+        .gantiNomorHp(
           noHpBaru: _noHpController.text.trim(),
-          kode: _kodeController.text.trim(),
+          password: _passwordController.text,
         );
     if (mounted) Navigator.of(context).pop(user);
   });
-
-  void _kembaliKeNomor() {
-    _kodeController.clear();
-    setState(() {
-      _langkah = _Langkah.nomor;
-      galatTindakan = null;
-    });
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -100,9 +76,39 @@ class _GantiNomorHpDialogState extends ConsumerState<GantiNomorHpDialog>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(_penjelasan),
+            const Text(
+              'Masukkan nomor HP baru dan password akunmu untuk memastikan '
+              'ini benar kamu.',
+            ),
             const SizedBox(height: AppTheme.spasiSedang),
-            ..._isiLangkah,
+            TextFormField(
+              controller: _noHpController,
+              keyboardType: TextInputType.phone,
+              autofocus: true,
+              enabled: !sedangMengirim,
+              inputFormatters: [
+                FilteringTextInputFormatter.digitsOnly,
+                LengthLimitingTextInputFormatter(BatasMasukan.nomorHp),
+              ],
+              decoration: const InputDecoration(
+                labelText: 'Nomor HP baru',
+                hintText: '08xxxxxxxxxx',
+              ),
+              validator: _validasiNoHp,
+            ),
+            const SizedBox(height: AppTheme.spasiSedang),
+            TextFormField(
+              controller: _passwordController,
+              obscureText: true,
+              enabled: !sedangMengirim,
+              maxLength: BatasMasukan.password,
+              decoration: const InputDecoration(
+                labelText: 'Password',
+                counterText: '',
+              ),
+              validator: (nilai) =>
+                  (nilai ?? '').isEmpty ? 'Password belum diisi' : null,
+            ),
             if (galatTindakan != null) ...[
               const SizedBox(height: AppTheme.spasiSedang),
               Text(
@@ -118,76 +124,17 @@ class _GantiNomorHpDialogState extends ConsumerState<GantiNomorHpDialog>
           onPressed: sedangMengirim ? null : () => Navigator.of(context).pop(),
           child: const Text('Batal'),
         ),
-        if (_langkah == _Langkah.kode)
-          TextButton(
-            onPressed: sedangMengirim ? null : _kembaliKeNomor,
-            child: const Text('Ganti nomor'),
-          ),
         FilledButton(
-          onPressed: sedangMengirim
-              ? null
-              : (_langkah == _Langkah.nomor ? _kirimKode : _konfirmasi),
+          onPressed: sedangMengirim ? null : _simpan,
           child: sedangMengirim
               ? const SizedBox(
                   height: 18,
                   width: 18,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : Text(_langkah == _Langkah.nomor ? 'Kirim kode' : 'Konfirmasi'),
+              : const Text('Simpan'),
         ),
       ],
     );
   }
-
-  String get _penjelasan => switch (_langkah) {
-    _Langkah.nomor =>
-      'Kami kirim kode sekali pakai ke nomor barumu, untuk memastikan itu '
-          'benar nomormu.',
-    _Langkah.kode =>
-      'Masukkan 6 angka yang dikirim ke ${_noHpController.text.trim()}.',
-  };
-
-  List<Widget> get _isiLangkah => switch (_langkah) {
-    _Langkah.nomor => [
-      TextFormField(
-        controller: _noHpController,
-        keyboardType: TextInputType.phone,
-        autofocus: true,
-        enabled: !sedangMengirim,
-        inputFormatters: [
-          FilteringTextInputFormatter.digitsOnly,
-          LengthLimitingTextInputFormatter(BatasMasukan.nomorHp),
-        ],
-        decoration: const InputDecoration(
-          labelText: 'Nomor HP baru',
-          hintText: '08xxxxxxxxxx',
-        ),
-        validator: _validasiNoHp,
-      ),
-    ],
-    _Langkah.kode => [
-      TextFormField(
-        controller: _kodeController,
-        keyboardType: TextInputType.number,
-        autofocus: true,
-        enabled: !sedangMengirim,
-        inputFormatters: [
-          FilteringTextInputFormatter.digitsOnly,
-          LengthLimitingTextInputFormatter(6),
-        ],
-        textAlign: TextAlign.center,
-        style: const TextStyle(
-          fontSize: 24,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 8,
-        ),
-        decoration: const InputDecoration(
-          labelText: 'Kode',
-          floatingLabelAlignment: FloatingLabelAlignment.center,
-          counterText: '',
-        ),
-        validator: validasiKode,
-      ),
-    ],
-  };
 }

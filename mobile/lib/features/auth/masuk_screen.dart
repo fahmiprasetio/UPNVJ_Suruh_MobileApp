@@ -5,16 +5,32 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/api/tindakan_terkelola.dart';
 import '../../core/config/batas_masukan.dart';
+import '../../core/format/formatters.dart';
 import '../../core/format/validasi_kontak.dart';
 import '../../core/providers/repository_providers.dart';
 import '../../core/router/app_router.dart';
+import '../../domain/repositories/auth_repository.dart';
+import 'pemilih_foto_ktm.dart';
 
 /// Langkah autentikasi yang sedang aktif.
-enum _Langkah { nomor, daftar, kode }
+enum _Langkah { masuk, daftar, terkirim }
 
-/// Layar Autentikasi Utama UPNVJ Suruh dengan Desain Modern Gojek Aloha.
+/// Batas ukuran foto KTM, sama dengan `PenyimpanKtm.BatasUkuranByte` di backend.
+const int _batasUkuranKtm = 8 * 1024 * 1024;
+
+const Color _hijau = Color(0xFF00AA13);
+const Color _hijauTua = Color(0xFF00880C);
+const Color _tinta = Color(0xFF111827);
+const Color _abu = Color(0xFF6B7280);
+const Color _garis = Color(0xFFE5E7EB);
+
+/// Layar masuk dan daftar UPNVJ Suruh.
 ///
-/// Menyediakan alur masuk dua langkah password + OTP dan registrasi akun baru.
+/// Masuk: NIM (atau nomor HP untuk admin dan akun lama) + password, tanpa OTP.
+///
+/// Daftar: nama, NIM, nomor HP (kontak saja), password, dan foto KTM. Server
+/// memeriksa foto itu otomatis; yang lolos masuk antrean verifikasi admin, dan
+/// akunnya baru bisa dipakai masuk sesudah admin menyetujui (paling lambat 1x24 jam).
 class MasukScreen extends ConsumerStatefulWidget {
   const MasukScreen({super.key});
 
@@ -25,21 +41,25 @@ class MasukScreen extends ConsumerStatefulWidget {
 class _MasukScreenState extends ConsumerState<MasukScreen>
     with TindakanTerkelola<MasukScreen> {
   final _formKey = GlobalKey<FormState>();
+  final _identitasController = TextEditingController();
   final _namaController = TextEditingController();
+  final _nimController = TextEditingController();
   final _noHpController = TextEditingController();
-  final _kodeController = TextEditingController();
   final _passwordController = TextEditingController();
   final _konfirmasiPasswordController = TextEditingController();
 
-  _Langkah _langkah = _Langkah.nomor;
+  _Langkah _langkah = _Langkah.masuk;
   bool _sembunyikanPassword = true;
-  String? _tantanganMasuk;
+  FotoKtm? _fotoKtm;
+  bool _sedangMemilihFoto = false;
+  HasilPendaftaran? _hasilDaftar;
 
   @override
   void dispose() {
+    _identitasController.dispose();
     _namaController.dispose();
+    _nimController.dispose();
     _noHpController.dispose();
-    _kodeController.dispose();
     _passwordController.dispose();
     _konfirmasiPasswordController.dispose();
     super.dispose();
@@ -54,83 +74,88 @@ class _MasukScreenState extends ConsumerState<MasukScreen>
     return null;
   }
 
-  Future<void> _verifikasiPasswordDanKirimKode({bool kirimUlang = false}) =>
-      jalankan(_formKey, () async {
-        _tantanganMasuk = await ref
-            .read(authRepositoryProvider)
-            .masukPassword(
-              noHp: _noHpController.text.trim(),
-              password: _passwordController.text,
-            );
-        if (mounted) {
-          setState(() {
-            _kodeController.clear();
-            _langkah = _Langkah.kode;
-          });
-        }
-      }, validasiForm: !kirimUlang);
-
-  Future<void> _daftarLaluKirimKode() => jalankan(_formKey, () async {
-    final repo = ref.read(authRepositoryProvider);
-    await repo.daftar(
-      nama: _namaController.text.trim(),
-      noHp: _noHpController.text.trim(),
-      password: _passwordController.text,
-    );
-    _tantanganMasuk = await repo.masukPassword(
-      noHp: _noHpController.text.trim(),
-      password: _passwordController.text,
-    );
-    if (mounted) setState(() => _langkah = _Langkah.kode);
-  });
-
   Future<void> _masuk() => jalankan(_formKey, () async {
     FocusScope.of(context).unfocus();
-    final tantangan = _tantanganMasuk;
-    if (tantangan == null) {
-      throw StateError('Verifikasi password perlu diulang.');
-    }
     await ref
         .read(authRepositoryProvider)
         .masuk(
-          noHp: _noHpController.text.trim(),
-          kode: _kodeController.text.trim(),
-          tantangan: tantangan,
+          identitas: _identitasController.text.trim(),
+          password: _passwordController.text,
         );
     ref.read(sesiDitolakProvider.notifier).padamkan();
     ref.invalidate(userAktifProvider);
-    if (mounted) {
-      context.go(Rute.beranda);
-    }
+    if (mounted) context.go(Rute.beranda);
   });
 
-  void _kembaliKeNomor() {
-    _kodeController.clear();
+  Future<void> _daftar() => jalankan(_formKey, () async {
+    FocusScope.of(context).unfocus();
+    // Sudah dijamin ada oleh validator kolom foto; form tidak lolos tanpanya.
+    final foto = _fotoKtm!;
+    final hasil = await ref
+        .read(authRepositoryProvider)
+        .daftar(
+          nama: _namaController.text.trim(),
+          nim: _nimController.text.trim(),
+          noHp: _noHpController.text.trim(),
+          password: _passwordController.text,
+          namaBerkasKtm: foto.nama,
+          fotoKtm: foto.isi,
+        );
+    if (!mounted) return;
+    setState(() {
+      _hasilDaftar = hasil;
+      _langkah = _Langkah.terkirim;
+    });
+  });
+
+  Future<void> _pilihFoto(SumberFotoKtm sumber) async {
+    setState(() => _sedangMemilihFoto = true);
+    try {
+      final foto = await ref.read(pemilihFotoKtmProvider)(sumber);
+      if (foto == null || !mounted) return;
+      if (foto.isi.length > _batasUkuranKtm) {
+        _kabari('Foto terlalu besar (maks 8 MB). Coba foto lain.');
+        return;
+      }
+      setState(() => _fotoKtm = foto);
+    } catch (_) {
+      if (mounted) _kabari('Foto gagal dibuka. Coba foto lain.');
+    } finally {
+      if (mounted) setState(() => _sedangMemilihFoto = false);
+    }
+  }
+
+  void _kabari(String pesan) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(pesan)));
+  }
+
+  void _keMasuk({String? identitas}) {
     _passwordController.clear();
     _konfirmasiPasswordController.clear();
-    _tantanganMasuk = null;
+    if (identitas != null) _identitasController.text = identitas;
     setState(() {
-      _langkah = _Langkah.nomor;
+      _langkah = _Langkah.masuk;
       galatTindakan = null;
     });
   }
 
   void _keDaftar() {
+    _passwordController.clear();
     setState(() {
       _langkah = _Langkah.daftar;
       galatTindakan = null;
     });
   }
 
-  void _cobaKirimRegistrasi() {
-    if (!sedangMengirim) {
-      _daftarLaluKirimKode();
-    }
-  }
-
-  void _cobaKirimLogin() {
-    if (!sedangMengirim) {
-      _verifikasiPasswordDanKirimKode();
+  void _kirimDariKeyboard() {
+    if (sedangMengirim) return;
+    switch (_langkah) {
+      case _Langkah.masuk:
+        _masuk();
+      case _Langkah.daftar:
+        _daftar();
+      case _Langkah.terkirim:
+        break;
     }
   }
 
@@ -141,10 +166,7 @@ class _MasukScreenState extends ConsumerState<MasukScreen>
       body: ListView(
         padding: EdgeInsets.zero,
         children: [
-          // 1. HERO HEADER ALOHA HIJAU GOJEK DENGAN LOGO LENCANA MASKOT
           const _PanelMerekAloha(),
-
-          // 2. KARTU FORMULIR ALOHA
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
             child: Center(
@@ -155,10 +177,7 @@ class _MasukScreenState extends ConsumerState<MasukScreen>
                   decoration: BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(24),
-                    border: Border.all(
-                      color: const Color(0xFFE5E7EB),
-                      width: 1,
-                    ),
+                    border: Border.all(color: _garis),
                     boxShadow: [
                       BoxShadow(
                         color: Colors.black.withValues(alpha: 0.04),
@@ -169,29 +188,16 @@ class _MasukScreenState extends ConsumerState<MasukScreen>
                   ),
                   child: CallbackShortcuts(
                     bindings: {
-                      const SingleActivator(LogicalKeyboardKey.enter): () {
-                        if (_langkah == _Langkah.daftar) {
-                          _cobaKirimRegistrasi();
-                        } else if (_langkah == _Langkah.nomor) {
-                          _cobaKirimLogin();
-                        }
-                      },
-                      const SingleActivator(
-                        LogicalKeyboardKey.numpadEnter,
-                      ): () {
-                        if (_langkah == _Langkah.daftar) {
-                          _cobaKirimRegistrasi();
-                        } else if (_langkah == _Langkah.nomor) {
-                          _cobaKirimLogin();
-                        }
-                      },
+                      const SingleActivator(LogicalKeyboardKey.enter):
+                          _kirimDariKeyboard,
+                      const SingleActivator(LogicalKeyboardKey.numpadEnter):
+                          _kirimDariKeyboard,
                     },
                     child: Form(
                       key: _formKey,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          // PEMBERITAHUAN SESI BERAKHIR
                           if (ref.watch(sesiDitolakProvider)) ...[
                             const _KotakGalatAloha.pemberitahuan(
                               pesan:
@@ -200,8 +206,6 @@ class _MasukScreenState extends ConsumerState<MasukScreen>
                             ),
                             const SizedBox(height: 16),
                           ],
-
-                          // PEMBERITAHUAN PENYIMPANAN
                           if (ref
                               .watch(sesiTokenProvider)
                               .penyimpananBermasalah) ...[
@@ -212,11 +216,11 @@ class _MasukScreenState extends ConsumerState<MasukScreen>
                             ),
                             const SizedBox(height: 16),
                           ],
-
-                          // KONTEN SESUAI LANGKAH AKTIF
-                          ..._bangunIsiLangkah(),
-
-                          // KOTAK GALAT VALIDASI / SERVER
+                          ...switch (_langkah) {
+                            _Langkah.masuk => _isiMasuk(),
+                            _Langkah.daftar => _isiDaftar(),
+                            _Langkah.terkirim => _isiTerkirim(),
+                          },
                           if (galatTindakan != null) ...[
                             const SizedBox(height: 16),
                             _KotakGalatAloha(pesan: galatTindakan!),
@@ -234,564 +238,262 @@ class _MasukScreenState extends ConsumerState<MasukScreen>
     );
   }
 
-  List<Widget> _bangunIsiLangkah() {
-    switch (_langkah) {
-      case _Langkah.nomor:
-        return [
-          // Header Langkah Masuk
-          Row(
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: const BoxDecoration(
-                  color: Color(0xFFE8F8EA),
-                  shape: BoxShape.circle,
-                ),
-                child: const Center(
-                  child: Icon(
-                    Icons.login_rounded,
-                    color: Color(0xFF00AA13),
-                    size: 20,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Masuk ke Akun',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF111827),
-                      ),
-                    ),
-                    SizedBox(height: 2),
-                    Text(
-                      'Masukkan nomor HP dan password, lalu verifikasi OTP.',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: Color(0xFF6B7280),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+  List<Widget> _isiMasuk() => [
+    const _JudulLangkah(
+      ikon: Icons.login_rounded,
+      judul: 'Masuk ke Akun',
+      keterangan: 'Masuk dengan NIM dan password-mu.',
+    ),
+    const SizedBox(height: 20),
+    TextFormField(
+      controller: _identitasController,
+      autofocus: true,
+      keyboardType: TextInputType.number,
+      textInputAction: TextInputAction.next,
+      onFieldSubmitted: (_) {
+        if (_passwordController.text.isNotEmpty) {
+          _kirimDariKeyboard();
+        } else {
+          FocusScope.of(context).nextFocus();
+        }
+      },
+      inputFormatters: [
+        FilteringTextInputFormatter.digitsOnly,
+        LengthLimitingTextInputFormatter(BatasMasukan.nomorHp),
+      ],
+      style: _gayaIsian,
+      decoration: _dekorasi(
+        label: 'NIM atau Nomor HP',
+        ikon: Icons.badge_outlined,
+        petunjuk: 'Admin & akun lama tanpa NIM: pakai nomor HP',
+      ),
+      validator: validasiIdentitas,
+    ),
+    const SizedBox(height: 16),
+    _kolomPassword(
+      textInputAction: TextInputAction.done,
+      onFieldSubmitted: (_) => _kirimDariKeyboard(),
+      // Password lama yang lebih pendek dari aturan sekarang tetap harus bisa
+      // dipakai masuk; yang menilai benar-salahnya server.
+      validator: (nilai) =>
+          (nilai ?? '').isEmpty ? 'Password belum diisi' : null,
+    ),
+    const SizedBox(height: 18),
+    _tombolUtamaAloha(
+      label: 'Masuk',
+      ikon: Icons.arrow_forward_rounded,
+      aksi: _masuk,
+    ),
+    const SizedBox(height: 16),
+    _TautanGanti(
+      tanya: 'Belum punya akun? ',
+      label: 'Daftar dengan KTM',
+      onTap: sedangMengirim ? null : _keDaftar,
+    ),
+  ];
+
+  List<Widget> _isiDaftar() => [
+    _JudulLangkah(
+      ikon: Icons.arrow_back_rounded,
+      judul: 'Daftar Akun Baru',
+      keterangan: 'Khusus mahasiswa UPNVJ, dengan NIM dan foto KTM.',
+      tombolKembali: true,
+      onKembali: sedangMengirim ? null : _keMasuk,
+    ),
+    const SizedBox(height: 20),
+    TextFormField(
+      controller: _namaController,
+      maxLength: BatasMasukan.nama,
+      buildCounter: _tanpaPenghitung,
+      textInputAction: TextInputAction.next,
+      textCapitalization: TextCapitalization.words,
+      style: _gayaIsian,
+      decoration: _dekorasi(
+        label: 'Nama Lengkap',
+        ikon: Icons.person_outline_rounded,
+        petunjuk: 'Sesuai yang tertera di KTM',
+      ),
+      validator: _validasiNama,
+    ),
+    const SizedBox(height: 16),
+    TextFormField(
+      controller: _nimController,
+      keyboardType: TextInputType.number,
+      textInputAction: TextInputAction.next,
+      inputFormatters: [
+        FilteringTextInputFormatter.digitsOnly,
+        LengthLimitingTextInputFormatter(BatasMasukan.nim),
+      ],
+      style: _gayaIsian,
+      decoration: _dekorasi(
+        label: 'NIM',
+        ikon: Icons.badge_outlined,
+        petunjuk: '10 angka, dipakai untuk masuk',
+      ),
+      validator: validasiNim,
+    ),
+    const SizedBox(height: 16),
+    TextFormField(
+      controller: _noHpController,
+      keyboardType: TextInputType.phone,
+      textInputAction: TextInputAction.next,
+      inputFormatters: [
+        FilteringTextInputFormatter.digitsOnly,
+        LengthLimitingTextInputFormatter(BatasMasukan.nomorHp),
+      ],
+      style: _gayaIsian,
+      decoration: _dekorasi(
+        label: 'Nomor HP / WhatsApp',
+        ikon: Icons.phone_android_rounded,
+        petunjuk: 'Untuk dihubungi runner, tanpa kode OTP',
+      ),
+      validator: validasiNoHp,
+    ),
+    const SizedBox(height: 16),
+    _kolomPassword(
+      label: 'Buat Password',
+      textInputAction: TextInputAction.next,
+      onFieldSubmitted: (_) => FocusScope.of(context).nextFocus(),
+      validator: validasiPasswordBaru,
+    ),
+    const SizedBox(height: 16),
+    TextFormField(
+      controller: _konfirmasiPasswordController,
+      obscureText: _sembunyikanPassword,
+      textInputAction: TextInputAction.done,
+      style: _gayaIsian,
+      decoration: _dekorasiPassword('Ulangi Password'),
+      validator: (nilai) {
+        if (nilai == null || nilai.isEmpty) return 'Ulangi passwordmu';
+        if (nilai != _passwordController.text) return 'Password belum sama';
+        return null;
+      },
+    ),
+    const SizedBox(height: 20),
+    _KolomFotoKtm(
+      foto: _fotoKtm,
+      sibuk: _sedangMemilihFoto || sedangMengirim,
+      onPilih: _pilihFoto,
+    ),
+    const SizedBox(height: 18),
+    _tombolUtamaAloha(
+      label: 'Kirim Pendaftaran',
+      ikon: Icons.send_rounded,
+      aksi: _daftar,
+    ),
+    const SizedBox(height: 16),
+    _TautanGanti(
+      tanya: 'Sudah punya akun? ',
+      label: 'Masuk di sini',
+      onTap: sedangMengirim ? null : _keMasuk,
+    ),
+  ];
+
+  List<Widget> _isiTerkirim() {
+    final hasil = _hasilDaftar!;
+    return [
+      Center(
+        child: Container(
+          width: 64,
+          height: 64,
+          decoration: const BoxDecoration(
+            color: Color(0xFFE8F8EA),
+            shape: BoxShape.circle,
           ),
-          const SizedBox(height: 20),
-
-          // Kolom Nomor HP
-          _kolomNoHp(
-            autofocus: true,
-            textInputAction: TextInputAction.next,
-            onFieldSubmitted: (_) {
-              if (_passwordController.text.isNotEmpty) {
-                _cobaKirimLogin();
-              } else {
-                FocusScope.of(context).nextFocus();
-              }
-            },
+          child: const Icon(
+            Icons.mark_email_read_outlined,
+            color: _hijau,
+            size: 32,
           ),
-
-          const SizedBox(height: 16),
-
-          _kolomPassword(
-            textInputAction: TextInputAction.done,
-            onFieldSubmitted: (_) => _cobaKirimLogin(),
-          ),
-
-          const SizedBox(height: 18),
-
-          // Tombol Utama Kirim Kode Hijau Gojek
-          _tombolUtamaAloha(
-            label: 'Lanjut & Kirim OTP',
-            ikon: Icons.arrow_forward_rounded,
-            aksi: _verifikasiPasswordDanKirimKode,
-          ),
-
-          const SizedBox(height: 16),
-
-          // Link Daftar Akun Baru
-          Wrap(
-            alignment: WrapAlignment.center,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              const Text(
-                'Belum punya akun? ',
-                style: TextStyle(fontSize: 13, color: Color(0xFF4B5563)),
-              ),
-              InkWell(
-                onTap: sedangMengirim ? null : _keDaftar,
-                borderRadius: BorderRadius.circular(6),
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                  child: Text(
-                    'Daftar Sekarang',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF00880C),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ];
-
-      case _Langkah.daftar:
-        return [
-          // Header Langkah Daftar
-          Row(
-            children: [
-              InkWell(
-                onTap: sedangMengirim ? null : _kembaliKeNomor,
-                borderRadius: BorderRadius.circular(100),
-                child: Container(
-                  width: 36,
-                  height: 36,
-                  decoration: const BoxDecoration(
-                    color: Color(0xFFF3F4F6),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Center(
-                    child: Icon(
-                      Icons.arrow_back_rounded,
-                      color: Color(0xFF374151),
-                      size: 18,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Daftar Akun Baru',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF111827),
-                      ),
-                    ),
-                    SizedBox(height: 2),
-                    Text(
-                      'Satu akun untuk pesan layanan & jadi runner.',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: Color(0xFF6B7280),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-
-          // Kolom Nama Lengkap
-          TextFormField(
-            controller: _namaController,
-            maxLength: BatasMasukan.nama,
-            textInputAction: TextInputAction.next,
-            onFieldSubmitted: (_) {
-              if (_konfirmasiPasswordController.text.isNotEmpty &&
-                  _passwordController.text.isNotEmpty &&
-                  _noHpController.text.isNotEmpty) {
-                _cobaKirimRegistrasi();
-              } else {
-                FocusScope.of(context).nextFocus();
-              }
-            },
-            buildCounter:
-                (
-                  context, {
-                  required currentLength,
-                  required isFocused,
-                  required maxLength,
-                }) => null,
-            textCapitalization: TextCapitalization.words,
-            style: const TextStyle(
-              fontSize: 14.5,
-              fontWeight: FontWeight.w600,
-              color: Color(0xFF111827),
-            ),
-            decoration: InputDecoration(
-              labelText: 'Nama Lengkap',
-              hintText: 'Nama yang dipakai memanggilmu',
-              prefixIcon: const Icon(
-                Icons.person_outline_rounded,
-                color: Color(0xFF00AA13),
-                size: 20,
-              ),
-              filled: true,
-              fillColor: const Color(0xFFF9FAFB),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 14,
-              ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: const BorderSide(
-                  color: Color(0xFF00AA13),
-                  width: 1.8,
+        ),
+      ),
+      const SizedBox(height: 16),
+      const Text(
+        'Pendaftaran Terkirim',
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          fontSize: 18,
+          fontWeight: FontWeight.w800,
+          color: _tinta,
+        ),
+      ),
+      const SizedBox(height: 8),
+      Text(
+        hasil.pesan,
+        textAlign: TextAlign.center,
+        style: const TextStyle(fontSize: 13.5, color: _abu, height: 1.4),
+      ),
+      const SizedBox(height: 16),
+      Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF9FAFB),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: _garis),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.schedule_rounded, color: _hijau, size: 20),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Diverifikasi paling lambat '
+                '${formatTanggalJam(hasil.batasVerifikasi)}. Setelah '
+                'disetujui, masuk dengan NIM ${_nimController.text.trim()} '
+                'dan password yang kamu buat.',
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  color: Color(0xFF374151),
+                  height: 1.4,
                 ),
               ),
             ),
-            validator: _validasiNama,
-          ),
-
-          const SizedBox(height: 16),
-
-          // Kolom Nomor HP
-          _kolomNoHp(
-            textInputAction: TextInputAction.next,
-            onFieldSubmitted: (_) {
-              if (_konfirmasiPasswordController.text.isNotEmpty &&
-                  _passwordController.text.isNotEmpty) {
-                _cobaKirimRegistrasi();
-              } else {
-                FocusScope.of(context).nextFocus();
-              }
-            },
-          ),
-
-          const SizedBox(height: 16),
-
-          _kolomPassword(
-            label: 'Buat Password',
-            textInputAction: TextInputAction.next,
-            onFieldSubmitted: (_) {
-              if (_konfirmasiPasswordController.text.isNotEmpty) {
-                _cobaKirimRegistrasi();
-              } else {
-                FocusScope.of(context).nextFocus();
-              }
-            },
-          ),
-
-          const SizedBox(height: 16),
-
-          TextFormField(
-            controller: _konfirmasiPasswordController,
-            obscureText: _sembunyikanPassword,
-            textInputAction: TextInputAction.done,
-            onFieldSubmitted: (_) => _cobaKirimRegistrasi(),
-            decoration: _dekorasiPassword('Ulangi Password'),
-            validator: (nilai) {
-              if (nilai == null || nilai.isEmpty) return 'Ulangi passwordmu';
-              if (nilai != _passwordController.text) {
-                return 'Password belum sama';
-              }
-              return null;
-            },
-          ),
-
-          const SizedBox(height: 18),
-
-          // Tombol Daftar Hijau Gojek
-          _tombolUtamaAloha(
-            label: 'Daftar & Kirim OTP',
-            ikon: Icons.check_circle_outline_rounded,
-            aksi: _daftarLaluKirimKode,
-          ),
-
-          const SizedBox(height: 16),
-
-          // Link Kembali ke Masuk
-          Wrap(
-            alignment: WrapAlignment.center,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              const Text(
-                'Sudah punya akun? ',
-                style: TextStyle(fontSize: 13, color: Color(0xFF4B5563)),
-              ),
-              InkWell(
-                onTap: sedangMengirim ? null : _kembaliKeNomor,
-                borderRadius: BorderRadius.circular(6),
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                  child: Text(
-                    'Masuk di sini',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF00880C),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ];
-
-      case _Langkah.kode:
-        final noHp = _noHpController.text.trim();
-        return [
-          // Header Verifikasi OTP
-          Row(
-            children: [
-              InkWell(
-                onTap: sedangMengirim ? null : _kembaliKeNomor,
-                borderRadius: BorderRadius.circular(100),
-                child: Container(
-                  width: 36,
-                  height: 36,
-                  decoration: const BoxDecoration(
-                    color: Color(0xFFF3F4F6),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Center(
-                    child: Icon(
-                      Icons.arrow_back_rounded,
-                      color: Color(0xFF374151),
-                      size: 18,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Verifikasi Kode OTP',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF111827),
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Jika data cocok, masukkan 6 angka yang dikirim ke:',
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        color: Color(0xFF6B7280),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-
-          // Pill Target Nomor HP dengan Aksi Ubah
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: const Color(0xFFE8F8EA),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFFC6F6D5)),
-            ),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.chat_outlined,
-                  size: 16,
-                  color: Color(0xFF00880C),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    noHp,
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF006C0E),
-                    ),
-                  ),
-                ),
-                InkWell(
-                  onTap: sedangMengirim ? null : _kembaliKeNomor,
-                  borderRadius: BorderRadius.circular(6),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    child: Text(
-                      'Ubah Nomor',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF00880C),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 20),
-
-          // Input OTP Segmented Display
-          _KotakInputOtpAloha(
-            key: ValueKey(_tantanganMasuk),
-            controller: _kodeController,
-            validator: validasiKode,
-            onChanged: (val) {
-              setState(() {});
-              if (val.trim().length == 6 && !sedangMengirim) {
-                _masuk();
-              }
-            },
-          ),
-
-          const SizedBox(height: 22),
-
-          // Tombol Verifikasi Masuk
-          _tombolUtamaAloha(
-            label: 'Verifikasi & Masuk',
-            ikon: Icons.lock_open_rounded,
-            aksi: _masuk,
-          ),
-
-          const SizedBox(height: 16),
-
-          // Aksi Kirim Ulang Kode OTP
-          Center(
-            child: Wrap(
-              alignment: WrapAlignment.center,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                const Text(
-                  'Tidak menerima kode? ',
-                  style: TextStyle(fontSize: 12.5, color: Color(0xFF6B7280)),
-                ),
-                InkWell(
-                  onTap: sedangMengirim
-                      ? null
-                      : () => _verifikasiPasswordDanKirimKode(kirimUlang: true),
-                  borderRadius: BorderRadius.circular(6),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                    child: Text(
-                      'Kirim Ulang',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF00AA13),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 16),
-
-          // Bantuan Nomor Belum Terdaftar
-          _JalanKeluarBelumTerdaftarAloha(
-            onDaftar: sedangMengirim ? null : _keDaftar,
-          ),
-        ];
-    }
+          ],
+        ),
+      ),
+      const SizedBox(height: 20),
+      _tombolUtamaAloha(
+        label: 'Kembali ke Halaman Masuk',
+        ikon: Icons.login_rounded,
+        aksi: () async => _keMasuk(identitas: _nimController.text.trim()),
+      ),
+    ];
   }
 
-  Widget _kolomNoHp({
-    bool autofocus = false,
-    TextInputAction textInputAction = TextInputAction.next,
-    ValueChanged<String>? onFieldSubmitted,
-  }) => TextFormField(
-    controller: _noHpController,
-    autofocus: autofocus,
-    keyboardType: TextInputType.phone,
-    textInputAction: textInputAction,
-    onFieldSubmitted: onFieldSubmitted,
-    inputFormatters: [
-      FilteringTextInputFormatter.digitsOnly,
-      LengthLimitingTextInputFormatter(BatasMasukan.nomorHp),
-    ],
-    style: const TextStyle(
-      fontSize: 15,
-      fontWeight: FontWeight.w700,
-      color: Color(0xFF111827),
-      letterSpacing: 0.5,
-    ),
-    decoration: InputDecoration(
-      labelText: 'Nomor WhatsApp / HP',
-      prefixIcon: const Icon(
-        Icons.phone_android_rounded,
-        color: Color(0xFF00AA13),
-        size: 20,
-      ),
-      filled: true,
-      fillColor: const Color(0xFFF9FAFB),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: Color(0xFF00AA13), width: 1.8),
-      ),
-    ),
-    validator: validasiNoHp,
+  static const TextStyle _gayaIsian = TextStyle(
+    fontSize: 14.5,
+    fontWeight: FontWeight.w600,
+    color: _tinta,
   );
+
+  static Widget? _tanpaPenghitung(
+    BuildContext context, {
+    required int currentLength,
+    required bool isFocused,
+    required int? maxLength,
+  }) => null;
 
   Widget _kolomPassword({
     String label = 'Password',
     TextInputAction textInputAction = TextInputAction.done,
     ValueChanged<String>? onFieldSubmitted,
+    required FormFieldValidator<String> validator,
   }) => TextFormField(
     controller: _passwordController,
     obscureText: _sembunyikanPassword,
     maxLength: BatasMasukan.password,
+    buildCounter: _tanpaPenghitung,
     textInputAction: textInputAction,
     onFieldSubmitted: onFieldSubmitted,
-    buildCounter:
-        (
-          context, {
-          required currentLength,
-          required isFocused,
-          required maxLength,
-        }) => null,
-    style: const TextStyle(
-      fontSize: 14.5,
-      fontWeight: FontWeight.w600,
-      color: Color(0xFF111827),
-    ),
+    style: _gayaIsian,
     decoration: _dekorasiPassword(label),
-    validator: (nilai) {
-      final isi = nilai ?? '';
-      if (isi.isEmpty) return 'Password belum diisi';
-      if (isi.length < BatasMasukan.passwordMinimal) {
-        return 'Minimal ${BatasMasukan.passwordMinimal} karakter';
-      }
-      return null;
-    },
+    validator: validator,
   );
 
-  InputDecoration _dekorasiPassword(String label) => InputDecoration(
-    labelText: label,
-    prefixIcon: const Icon(
-      Icons.lock_outline_rounded,
-      color: Color(0xFF00AA13),
-      size: 20,
-    ),
-    suffixIcon: IconButton(
+  InputDecoration _dekorasiPassword(String label) => _dekorasi(
+    label: label,
+    ikon: Icons.lock_outline_rounded,
+    akhiran: IconButton(
       tooltip: _sembunyikanPassword
           ? 'Tampilkan password'
           : 'Sembunyikan password',
@@ -799,26 +501,38 @@ class _MasukScreenState extends ConsumerState<MasukScreen>
         _sembunyikanPassword
             ? Icons.visibility_outlined
             : Icons.visibility_off_outlined,
-        color: const Color(0xFF6B7280),
+        color: _abu,
         size: 20,
       ),
       onPressed: () =>
           setState(() => _sembunyikanPassword = !_sembunyikanPassword),
     ),
+  );
+
+  static InputDecoration _dekorasi({
+    required String label,
+    required IconData ikon,
+    String? petunjuk,
+    Widget? akhiran,
+  }) => InputDecoration(
+    labelText: label,
+    helperText: petunjuk,
+    prefixIcon: Icon(ikon, color: _hijau, size: 20),
+    suffixIcon: akhiran,
     filled: true,
     fillColor: const Color(0xFFF9FAFB),
     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
     border: OutlineInputBorder(
       borderRadius: BorderRadius.circular(14),
-      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+      borderSide: const BorderSide(color: _garis),
     ),
     enabledBorder: OutlineInputBorder(
       borderRadius: BorderRadius.circular(14),
-      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+      borderSide: const BorderSide(color: _garis),
     ),
     focusedBorder: OutlineInputBorder(
       borderRadius: BorderRadius.circular(14),
-      borderSide: const BorderSide(color: Color(0xFF00AA13), width: 1.8),
+      borderSide: const BorderSide(color: _hijau, width: 1.8),
     ),
   );
 
@@ -831,7 +545,7 @@ class _MasukScreenState extends ConsumerState<MasukScreen>
     child: ElevatedButton(
       onPressed: sedangMengirim ? null : aksi,
       style: ElevatedButton.styleFrom(
-        backgroundColor: const Color(0xFF00AA13),
+        backgroundColor: _hijau,
         foregroundColor: Colors.white,
         disabledBackgroundColor: const Color(0xFF86EFAC),
         disabledForegroundColor: Colors.white,
@@ -850,12 +564,15 @@ class _MasukScreenState extends ConsumerState<MasukScreen>
           : Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.2,
+                Flexible(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.2,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -866,136 +583,206 @@ class _MasukScreenState extends ConsumerState<MasukScreen>
   );
 }
 
-/// Widget Input 6-Digit OTP Segmented Box Bergaya Gojek Aloha
-class _KotakInputOtpAloha extends StatefulWidget {
-  const _KotakInputOtpAloha({
-    super.key,
-    required this.controller,
-    required this.validator,
-    required this.onChanged,
+/// Judul tiap langkah, dengan ikon bulat di kiri. Kalau [onKembali] diisi,
+/// ikonnya jadi tombol kembali.
+class _JudulLangkah extends StatelessWidget {
+  const _JudulLangkah({
+    required this.ikon,
+    required this.judul,
+    required this.keterangan,
+    this.tombolKembali = false,
+    this.onKembali,
   });
 
-  final TextEditingController controller;
-  final FormFieldValidator<String>? validator;
-  final ValueChanged<String> onChanged;
-
-  @override
-  State<_KotakInputOtpAloha> createState() => _KotakInputOtpAlohaState();
-}
-
-class _KotakInputOtpAlohaState extends State<_KotakInputOtpAloha> {
-  final FocusNode _focusNode = FocusNode();
-
-  @override
-  void initState() {
-    super.initState();
-    _focusNode.addListener(() => setState(() {}));
-  }
-
-  @override
-  void dispose() {
-    _focusNode.dispose();
-    super.dispose();
-  }
+  final IconData ikon;
+  final String judul;
+  final String keterangan;
+  final bool tombolKembali;
+  final VoidCallback? onKembali;
 
   @override
   Widget build(BuildContext context) {
-    final text = widget.controller.text;
+    final bisaKembali = tombolKembali;
+    final lingkaran = Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: bisaKembali ? const Color(0xFFF3F4F6) : const Color(0xFFE8F8EA),
+        shape: BoxShape.circle,
+      ),
+      child: Icon(
+        ikon,
+        color: bisaKembali ? const Color(0xFF374151) : _hijau,
+        size: bisaKembali ? 18 : 20,
+      ),
+    );
 
-    return FormField<String>(
-      validator: widget.validator,
-      initialValue: text,
-      builder: (state) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            GestureDetector(
-              onTap: () => _focusNode.requestFocus(),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  // 6 Box Segmented Display di latar
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: List.generate(6, (index) {
-                      final hasChar = text.length > index;
-                      final isCurrent =
-                          _focusNode.hasFocus &&
-                          (text.length == index ||
-                              (text.length == 6 && index == 5));
+    return Row(
+      children: [
+        if (bisaKembali)
+          Tooltip(
+            message: 'Kembali',
+            child: InkWell(
+              onTap: onKembali,
+              borderRadius: BorderRadius.circular(100),
+              child: lingkaran,
+            ),
+          )
+        else
+          lingkaran,
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                judul,
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  color: _tinta,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                keterangan,
+                style: const TextStyle(fontSize: 12.5, color: _abu),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
 
-                      return Container(
-                        width: 44,
-                        height: 52,
-                        decoration: BoxDecoration(
-                          color: isCurrent
-                              ? const Color(0xFFE8F8EA)
-                              : const Color(0xFFF9FAFB),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: isCurrent
-                                ? const Color(0xFF00AA13)
-                                : hasChar
-                                ? const Color(0xFF10B981)
-                                : const Color(0xFFD1D5DB),
-                            width: isCurrent ? 2 : 1.2,
-                          ),
-                          boxShadow: isCurrent
-                              ? [
-                                  BoxShadow(
-                                    color: const Color(
-                                      0xFF00AA13,
-                                    ).withValues(alpha: 0.15),
-                                    blurRadius: 8,
-                                    offset: const Offset(0, 2),
-                                  ),
-                                ]
-                              : null,
-                        ),
-                        child: Center(
-                          child: Text(
-                            hasChar ? text[index] : '',
-                            style: const TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF111827),
-                            ),
-                          ),
-                        ),
-                      );
-                    }),
-                  ),
+/// "Belum punya akun? Daftar" dan kebalikannya.
+class _TautanGanti extends StatelessWidget {
+  const _TautanGanti({
+    required this.tanya,
+    required this.label,
+    required this.onTap,
+  });
 
-                  // Invisible textfield menutupi seluruh kotak untuk deteksi klik & ketikan alami di mobile web
-                  Positioned.fill(
-                    child: Opacity(
-                      opacity: 0.0,
-                      child: TextField(
-                        controller: widget.controller,
-                        focusNode: _focusNode,
-                        autofocus: true,
-                        keyboardType: TextInputType.number,
-                        textInputAction: TextInputAction.done,
-                        onSubmitted: (val) {
-                          state.didChange(val);
-                          widget.onChanged(val);
-                        },
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                          LengthLimitingTextInputFormatter(6),
-                        ],
-                        onChanged: (val) {
-                          state.didChange(val);
-                          widget.onChanged(val);
-                        },
-                      ),
-                    ),
-                  ),
-                ],
+  final String tanya;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(
+          tanya,
+          style: const TextStyle(fontSize: 13, color: Color(0xFF4B5563)),
+        ),
+        InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(6),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                color: _hijauTua,
               ),
             ),
-            if (state.hasError) ...[
-              const SizedBox(height: 8),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Kolom foto KTM: pratinjau, tombol kamera/galeri, dan galat kalau belum dipilih.
+///
+/// Berbentuk [FormField] supaya ikut divalidasi bersama kolom lain: form tidak
+/// terkirim tanpa foto, dan pesannya muncul di tempat yang sama dengan galat kolom
+/// lain, bukan di snackbar yang hilang sendiri.
+class _KolomFotoKtm extends StatelessWidget {
+  const _KolomFotoKtm({
+    required this.foto,
+    required this.sibuk,
+    required this.onPilih,
+  });
+
+  final FotoKtm? foto;
+  final bool sibuk;
+  final ValueChanged<SumberFotoKtm> onPilih;
+
+  @override
+  Widget build(BuildContext context) {
+    return FormField<FotoKtm>(
+      validator: (_) => foto == null ? 'Foto KTM belum dipilih' : null,
+      builder: (state) {
+        final adaGalat = state.hasError && foto == null;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Foto KTM',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w800,
+                color: _tinta,
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Foto seluruh kartu, tidak terpotong, dan NIM terbaca jelas. '
+              'Foto diperiksa otomatis, lalu diverifikasi admin paling lambat '
+              '1x24 jam. Hanya admin yang bisa melihatnya.',
+              style: TextStyle(fontSize: 12, color: _abu, height: 1.4),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              height: 170,
+              decoration: BoxDecoration(
+                color: const Color(0xFFF9FAFB),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: adaGalat ? const Color(0xFFDC2626) : _garis,
+                  width: adaGalat ? 1.4 : 1,
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: foto == null
+                  ? const Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.badge_outlined,
+                            size: 40,
+                            color: Color(0xFF9CA3AF),
+                          ),
+                          SizedBox(height: 6),
+                          Text(
+                            'Belum ada foto KTM',
+                            style: TextStyle(fontSize: 12.5, color: _abu),
+                          ),
+                        ],
+                      ),
+                    )
+                  : Image.memory(
+                      foto!.isi,
+                      fit: BoxFit.contain,
+                      semanticLabel: 'Pratinjau foto KTM',
+                      errorBuilder: (context, error, stackTrace) =>
+                          const Center(
+                            child: Text(
+                              'Pratinjau tidak bisa ditampilkan',
+                              style: TextStyle(fontSize: 12.5, color: _abu),
+                            ),
+                          ),
+                    ),
+            ),
+            if (adaGalat) ...[
+              const SizedBox(height: 6),
               Text(
                 state.errorText ?? '',
                 style: const TextStyle(
@@ -1005,11 +792,44 @@ class _KotakInputOtpAlohaState extends State<_KotakInputOtpAloha> {
                 ),
               ),
             ],
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: sibuk
+                        ? null
+                        : () => onPilih(SumberFotoKtm.kamera),
+                    icon: const Icon(Icons.photo_camera_outlined, size: 18),
+                    label: Text(foto == null ? 'Kamera' : 'Foto ulang'),
+                    style: _gayaTombolFoto,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: sibuk
+                        ? null
+                        : () => onPilih(SumberFotoKtm.galeri),
+                    icon: const Icon(Icons.photo_library_outlined, size: 18),
+                    label: Text(foto == null ? 'Galeri' : 'Ganti foto'),
+                    style: _gayaTombolFoto,
+                  ),
+                ),
+              ],
+            ),
           ],
         );
       },
     );
   }
+
+  static final ButtonStyle _gayaTombolFoto = OutlinedButton.styleFrom(
+    foregroundColor: _hijauTua,
+    side: const BorderSide(color: _hijau),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    minimumSize: const Size(0, 44),
+  );
 }
 
 /// Hero Banner Atas Aloha Gojek dengan Warna Hijau Terang dan Maskot
@@ -1079,64 +899,6 @@ class _PanelMerekAloha extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// Banner Bantuan Nomor Belum Terdaftar
-class _JalanKeluarBelumTerdaftarAloha extends StatelessWidget {
-  const _JalanKeluarBelumTerdaftarAloha({required this.onDaftar});
-
-  final VoidCallback? onDaftar;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF9FAFB),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Nomor belum terdaftar di sistem?',
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-              color: Color(0xFF1F2937),
-            ),
-          ),
-          const SizedBox(height: 3),
-          const Text(
-            'Jika kode tidak kunjung masuk, nomor HP kamu mungkin belum didaftarkan.',
-            style: TextStyle(
-              fontSize: 11.5,
-              color: Color(0xFF6B7280),
-              height: 1.35,
-            ),
-          ),
-          const SizedBox(height: 8),
-          OutlinedButton(
-            onPressed: onDaftar,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: const Color(0xFF00880C),
-              side: const BorderSide(color: Color(0xFF00AA13)),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              minimumSize: const Size(0, 36),
-            ),
-            child: const Text(
-              'Daftar Akun Baru Sekarang',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
-            ),
-          ),
-        ],
       ),
     );
   }

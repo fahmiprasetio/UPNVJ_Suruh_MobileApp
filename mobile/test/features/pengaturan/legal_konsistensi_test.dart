@@ -95,16 +95,15 @@ void main() {
       }
     });
 
-    /// Penyedia pengirim OTP belum diputuskan mitra dan belum aktif. Menyebut namanya
-    /// adalah klaim yang belum benar.
-    testWidgets('tidak mengklaim penyedia OTP yang belum aktif', (
-      tester,
-    ) async {
+    /// Tidak ada lagi kode OTP lewat WhatsApp/SMS. Menyebut penyedianya adalah klaim
+    /// yang tidak benar.
+    testWidgets('tidak menyebut OTP maupun penyedia pesan', (tester) async {
       await tester.pumpWidget(bungkus(const KebijakanPrivasiScreen()));
       final teks = semuaTeks(tester);
 
       expect(teks.toLowerCase(), isNot(contains('whatsapp')));
       expect(teks.toLowerCase(), isNot(contains('twilio')));
+      expect(teks, isNot(contains('OTP')));
       expect(teks, isNot(contains('Meta ')));
     });
 

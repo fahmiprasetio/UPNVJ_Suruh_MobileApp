@@ -96,24 +96,29 @@ class KlienApi {
         ),
       );
 
-  /// Mengirim satu berkas sebagai multipart.
+  /// Mengirim satu berkas sebagai multipart, boleh disertai kolom teks.
   ///
   /// Lewat pintu yang sama dengan permintaan lain, bukan merakit `MultipartRequest`
   /// sendiri di repository yang membutuhkannya. Yang harus benar di setiap permintaan,
   /// yaitu token, batas waktu, dan penerjemahan galat, cuma ditulis sekali di sini;
   /// repository yang merakit permintaannya masing-masing adalah kesempatan baru untuk
   /// melupakan salah satunya.
+  ///
+  /// [kolomTeks] dipakai pendaftaran, yang mengirim nama, NIM, nomor HP, dan
+  /// password bersama foto KTM dalam satu permintaan.
   Future<Map<String, dynamic>> postBerkas(
     String jalur, {
     required String kolom,
     required String namaBerkas,
     required List<int> isi,
+    Map<String, String> kolomTeks = const {},
   }) async {
     Future<http.Response> kirim() async {
       final permintaan = http.MultipartRequest('POST', _alamat(jalur, null))
         // Content-Type tidak ikut dipasang di sini: paket http yang menyusunnya,
         // lengkap dengan batas antarbagian yang harus cocok dengan badannya.
         ..headers.addAll(_header())
+        ..fields.addAll(kolomTeks)
         ..files.add(
           http.MultipartFile.fromBytes(kolom, isi, filename: namaBerkas),
         );
@@ -199,9 +204,9 @@ class KlienApi {
     // (`ApiAuthRepository.pulihkanSesi`), bukan yang habis saat sedang dipakai.
     //
     // Syarat keduanya penting: cuma permintaan yang benar-benar membawa token
-    // yang boleh memicunya. Kode masuk yang salah juga dijawab 401, dan itu
+    // yang boleh memicunya. Password masuk yang salah juga dijawab 401, dan itu
     // berangkat tanpa token sama sekali — memperlakukannya sebagai sesi ditolak
-    // berarti setiap salah ketik kode mengeluarkan orang yang bahkan belum
+    // berarti setiap salah ketik password mengeluarkan orang yang bahkan belum
     // masuk.
     if (jawaban.statusCode == 401 && headerOtorisasi.isNotEmpty) {
       saatSesiDitolak?.call();
@@ -220,7 +225,10 @@ class KlienApi {
         pesan == null
             ? const GalatTidakBerwenang()
             : GalatTidakBerwenang(pesan),
-      403 => const GalatDilarang(),
+      // Pesan server dipakai kalau ada: penolakan masuk karena akun masih
+      // diverifikasi admin, ditolak, atau ditangguhkan semuanya 403, dan
+      // masing-masing butuh kalimatnya sendiri.
+      403 => pesan == null ? const GalatDilarang() : GalatDilarang(pesan),
       404 => const GalatTidakDitemukan(),
       409 => GalatBentrok(pesan ?? 'Data ini bentrok dengan yang sudah ada.'),
       // Pesannya dipakai apa adanya kalau server mengirimkannya, karena hanya server

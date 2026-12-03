@@ -7,6 +7,22 @@ public enum UserRole
     Admin
 }
 
+/// <summary>
+/// Tahap verifikasi akun mahasiswa lewat foto KTM.
+/// </summary>
+/// <remarks>
+/// <see cref="Disetujui"/> sengaja bernilai 0: akun yang sudah ada sebelum verifikasi KTM
+/// berlaku (admin, runner, akun uji) otomatis dianggap sudah disetujui oleh nilai bawaan
+/// kolomnya, tanpa skrip perbaikan data. Pendaftaran baru selalu menulis
+/// <see cref="Menunggu"/> secara eksplisit.
+/// </remarks>
+public enum StatusVerifikasi
+{
+    Disetujui = 0,
+    Menunggu = 1,
+    Ditolak = 2,
+}
+
 public enum ServiceType
 {
     AnterJemput,

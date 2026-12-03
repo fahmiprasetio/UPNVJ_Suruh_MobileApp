@@ -10,8 +10,8 @@ import 'package:upnvj_suruh/core/providers/repository_providers.dart';
 
 import '../support/tiruan.dart';
 
-/// Mengatur password sendiri lewat Pengaturan: minta kode ke nomor sendiri,
-/// lalu isi password.
+/// Mengatur atau mengganti password sendiri lewat Pengaturan. Akun yang sudah
+/// punya password harus memasukkan password lamanya; tidak ada kode OTP.
 ///
 /// Diuji lewat aplikasi utuh dari layar Pengaturan, bukan `AturPasswordDialog`
 /// sendirian, mengikuti alasan yang sama dengan
@@ -41,8 +41,13 @@ void main() {
     view.resetDevicePixelRatio();
   });
 
-  Future<FakeAuthRepository> bukaDialog(WidgetTester tester) async {
-    final authRepo = FakeAuthRepository(userAwal: SeedData.klien);
+  Future<FakeAuthRepository> bukaDialog(
+    WidgetTester tester, {
+    bool punyaPassword = false,
+  }) async {
+    final authRepo = FakeAuthRepository(
+      userAwal: SeedData.klien.copyWith(punyaPassword: punyaPassword),
+    );
     addTearDown(authRepo.dispose);
     final orderRepo = FakeOrderRepository(pemanggil: () => SeedData.klien.id);
     addTearDown(orderRepo.dispose);
@@ -71,81 +76,83 @@ void main() {
 
   const passwordBaru = 'sandiAmanBaru123';
 
-  testWidgets('alur lengkap sampai PunyaPassword benar di akun aktif', (
+  Future<void> isi(WidgetTester tester, String label, String nilai) =>
+      tester.enterText(find.widgetWithText(TextFormField, label), nilai);
+
+  Future<void> simpan(WidgetTester tester) async {
+    await tester.tap(find.widgetWithText(FilledButton, 'Simpan'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('akun tanpa password mengaturnya tanpa password lama', (
     tester,
   ) async {
     final authRepo = await bukaDialog(tester);
     expect(find.text('Atur password'), findsOneWidget);
+    expect(find.widgetWithText(TextFormField, 'Password lama'), findsNothing);
+    expect(find.textContaining('kode'), findsNothing);
 
-    await tester.tap(find.widgetWithText(FilledButton, 'Kirim kode'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-
-    final kode = authRepo.kodeUntuk(SeedData.klien.noHp);
-    expect(kode, isNotNull);
-
-    await tester.enterText(find.widgetWithText(TextFormField, 'Kode'), kode!);
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Password baru'),
-      passwordBaru,
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Simpan'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.pumpAndSettle();
+    await isi(tester, 'Password baru', passwordBaru);
+    await isi(tester, 'Ulangi password baru', passwordBaru);
+    await simpan(tester);
 
     expect(find.byType(AlertDialog), findsNothing);
     expect(authRepo.userAktif?.punyaPassword, isTrue);
 
-    // Kembali ke Pengaturan lewat tumpukan navigasi, judul dialog berikutnya
-    // sudah berubah jadi "Ganti password" -- bukti kartunya sungguhan
-    // membaca `punyaPassword`, bukan menampilkan teks tetap.
+    // Judul dialog berikutnya sudah berubah jadi "Ganti password" dan meminta
+    // password lama -- bukti kartunya sungguhan membaca `punyaPassword`.
     await tester.tap(find.widgetWithText(ListTile, 'Password'));
     await tester.pumpAndSettle();
     expect(find.text('Ganti password'), findsOneWidget);
+    expect(find.widgetWithText(TextFormField, 'Password lama'), findsOneWidget);
   });
 
-  testWidgets('kode yang salah menampilkan galat, dialog tidak tertutup', (
+  testWidgets('mengganti password dengan password lama yang benar', (
     tester,
   ) async {
-    final authRepo = await bukaDialog(tester);
+    final authRepo = await bukaDialog(tester, punyaPassword: true);
 
-    await tester.tap(find.widgetWithText(FilledButton, 'Kirim kode'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    await isi(tester, 'Password lama', FakeAuthRepository.passwordContoh);
+    await isi(tester, 'Password baru', passwordBaru);
+    await isi(tester, 'Ulangi password baru', passwordBaru);
+    await simpan(tester);
 
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Kode'),
-      '000000',
-    );
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Password baru'),
-      passwordBaru,
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Simpan'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(AlertDialog), findsNothing);
+
+    // Password baru yang berlaku: keluar lalu masuk lagi dengannya.
+    await tester.runAsync(() async {
+      await authRepo.keluar();
+      await authRepo.masuk(
+        identitas: SeedData.klien.noHp,
+        password: passwordBaru,
+      );
+    });
+    expect(authRepo.userAktif?.id, SeedData.klien.id);
+  });
+
+  testWidgets('password lama yang salah menampilkan galat, dialog tetap', (
+    tester,
+  ) async {
+    await bukaDialog(tester, punyaPassword: true);
+
+    await isi(tester, 'Password lama', 'bukanIni123');
+    await isi(tester, 'Password baru', passwordBaru);
+    await isi(tester, 'Ulangi password baru', passwordBaru);
+    await simpan(tester);
 
     expect(find.byType(AlertDialog), findsOneWidget);
-    expect(find.textContaining('Kode salah'), findsOneWidget);
-    expect(authRepo.userAktif?.punyaPassword, isFalse);
+    expect(find.textContaining('Password lama salah'), findsOneWidget);
   });
 
   testWidgets('password yang terlalu pendek ditolak sebelum ke server', (
     tester,
   ) async {
-    final authRepo = await bukaDialog(tester);
+    await bukaDialog(tester);
 
-    await tester.tap(find.widgetWithText(FilledButton, 'Kirim kode'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-
-    final kode = authRepo.kodeUntuk(SeedData.klien.noHp);
-    await tester.enterText(find.widgetWithText(TextFormField, 'Kode'), kode!);
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Password baru'),
-      'pendek',
-    );
+    await isi(tester, 'Password baru', 'pendek');
+    await isi(tester, 'Ulangi password baru', 'pendek');
     await tester.tap(find.widgetWithText(FilledButton, 'Simpan'));
     await tester.pump();
 
@@ -153,16 +160,24 @@ void main() {
     expect(find.textContaining('Minimal'), findsOneWidget);
   });
 
-  testWidgets('batal di langkah awal tidak mengirim kode apa pun', (
-    tester,
-  ) async {
+  testWidgets('ulangan password yang berbeda ditolak', (tester) async {
+    await bukaDialog(tester);
+
+    await isi(tester, 'Password baru', passwordBaru);
+    await isi(tester, 'Ulangi password baru', 'lainLagi12345');
+    await tester.tap(find.widgetWithText(FilledButton, 'Simpan'));
+    await tester.pump();
+
+    expect(find.text('Password belum sama'), findsOneWidget);
+  });
+
+  testWidgets('batal tidak mengubah apa pun', (tester) async {
     final authRepo = await bukaDialog(tester);
 
     await tester.tap(find.widgetWithText(TextButton, 'Batal'));
     await tester.pumpAndSettle();
 
     expect(find.byType(AlertDialog), findsNothing);
-    expect(authRepo.kodeUntuk(SeedData.klien.noHp), isNull);
     expect(authRepo.userAktif?.punyaPassword, isFalse);
   });
 }

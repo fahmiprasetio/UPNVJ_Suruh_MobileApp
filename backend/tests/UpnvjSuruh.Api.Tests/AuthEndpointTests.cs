@@ -1,315 +1,494 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using UpnvjSuruh.Api.Contracts;
 using UpnvjSuruh.Api.Data;
 using UpnvjSuruh.Api.Domain;
+using UpnvjSuruh.Api.Media;
 
 namespace UpnvjSuruh.Api.Tests;
 
-public class AuthEndpointTests(DatabaseApiFactory pabrik) : IClassFixture<DatabaseApiFactory>
+/// <summary>
+/// Pendaftaran NIM + KTM, masuk NIM/nomor HP + password, dan profil sendiri.
+/// </summary>
+public class AuthEndpointTests(DatabaseApiFactory pabrik) : IClassFixture<DatabaseApiFactory>, IDisposable
 {
-    private const string PasswordUji = "sandiAman123";
-
     private HttpClient Klien() => pabrik.CreateClient();
-
-    private static string NomorBaru() => "08" + Random.Shared.NextInt64(100000000, 999999999);
 
     private static string Panjang(int n) => new('a', n);
 
-    private async Task<string> DaftarAsync(HttpClient klien, string noHp, string nama = "Dina Rahmawati")
+    public void Dispose() => pabrik.Ktm.Pulihkan();
+
+    private async Task<User> BacaUserNimAsync(string nim)
     {
-        var jawaban = await klien.PostAsJsonAsync(
-            "/api/auth/daftar", new { Nama = nama, NoHp = noHp, Password = PasswordUji });
-        jawaban.EnsureSuccessStatusCode();
-        return noHp;
+        using var lingkup = pabrik.Services.CreateScope();
+        var db = lingkup.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.Users.AsNoTracking().SingleAsync(u => u.Nim == nim);
     }
 
-    private async Task<MasukResponse> MasukAsync(HttpClient klien, string noHp)
+    private async Task SetujuiLangsungAsync(string nim)
     {
-        var mulai = await klien.PostAsJsonAsync(
-            "/api/auth/masuk-password", new { NoHp = noHp, Password = PasswordUji });
-        mulai.EnsureSuccessStatusCode();
-        var tantangan = (await mulai.Content.ReadFromJsonAsync<TantanganMasukResponse>())!;
-        var kode = pabrik.Otp.KodeUntuk(noHp);
-        Assert.NotNull(kode);
+        using var lingkup = pabrik.Services.CreateScope();
+        var db = lingkup.ServiceProvider.GetRequiredService<AppDbContext>();
+        var user = await db.Users.SingleAsync(u => u.Nim == nim);
+        user.StatusVerifikasi = StatusVerifikasi.Disetujui;
+        user.DiverifikasiPada = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+    }
 
-        var jawaban = await klien.PostAsJsonAsync(
-            "/api/auth/masuk",
-            new { NoHp = noHp, Kode = kode, tantangan.Tantangan });
-        jawaban.EnsureSuccessStatusCode();
-        return (await jawaban.Content.ReadFromJsonAsync<MasukResponse>())!;
+    private static Task<HttpResponseMessage> MasukAsync(
+        HttpClient klien, string identitas, string password = UjiAkun.PasswordUji) =>
+        klien.PostAsJsonAsync("/api/auth/masuk", new { Identitas = identitas, Password = password });
+
+    private async Task<(string Nim, string NoHp)> DaftarDanSetujuiAsync(string nama = "Dina Rahmawati")
+    {
+        var nim = UjiAkun.NimBaru();
+        var noHp = UjiAkun.NomorBaru();
+        (await UjiAkun.DaftarAsync(Klien(), nim, noHp, nama)).EnsureSuccessStatusCode();
+        await SetujuiLangsungAsync(nim);
+        return (nim, noHp);
+    }
+
+    private async Task<HttpClient> KlienMasukAsync(string nama = "Dina Rahmawati")
+    {
+        var (nim, _) = await DaftarDanSetujuiAsync(nama);
+        var klien = Klien();
+        var masuk = await MasukAsync(klien, nim);
+        masuk.EnsureSuccessStatusCode();
+        var isi = (await masuk.Content.ReadFromJsonAsync<MasukResponse>())!;
+        klien.DefaultRequestHeaders.Authorization = new("Bearer", isi.Token);
+        return klien;
+    }
+
+    // --- Pendaftaran ---
+
+    [Fact]
+    public async Task PendaftaranYangLolosMasukAntreanMenungguSebagaiKlien()
+    {
+        var nim = UjiAkun.NimBaru();
+        var noHp = UjiAkun.NomorBaru();
+
+        var jawaban = await UjiAkun.DaftarAsync(Klien(), nim, noHp, "Dina Rahmawati");
+
+        Assert.Equal(HttpStatusCode.Created, jawaban.StatusCode);
+        var isi = (await jawaban.Content.ReadFromJsonAsync<DaftarResponse>())!;
+        Assert.Contains("1x24 jam", isi.Pesan);
+
+        var user = await BacaUserNimAsync(nim);
+        Assert.Equal(StatusVerifikasi.Menunggu, user.StatusVerifikasi);
+        Assert.Equal(noHp, user.Phone);
+        Assert.Equal([UserRole.Klien], user.Roles);
+        Assert.NotNull(user.FotoKtm);
+        Assert.NotNull(user.VerifikasiDiajukanPada);
+        Assert.Equal(nim, pabrik.Ktm.NimTerakhir);
     }
 
     [Fact]
-    public async Task PendaftaranMandiriSelaluLahirSebagaiKlienSaja()
+    public async Task PendaftaranMenyimpanSidikBukanPasswordTeksPolos()
     {
-        // Perannya diperiksa lewat akun yang tersimpan, bukan lewat jawaban pendaftarannya.
-        // Jawaban itu sengaja tidak memuat apa-apa tentang akunnya, supaya ia sama persis
-        // untuk nomor yang sudah terdaftar maupun belum.
-        var klien = Klien();
-        var noHp = NomorBaru();
+        var nim = UjiAkun.NimBaru();
+        (await UjiAkun.DaftarAsync(Klien(), nim, UjiAkun.NomorBaru())).EnsureSuccessStatusCode();
 
-        var jawaban = await klien.PostAsJsonAsync(
-            "/api/auth/daftar",
-            new { Nama = "Sari Utami", NoHp = noHp, Password = PasswordUji });
-
-        Assert.Equal(HttpStatusCode.Accepted, jawaban.StatusCode);
-
-        using var lingkup = pabrik.Services.CreateScope();
-        var db = lingkup.ServiceProvider.GetRequiredService<AppDbContext>();
-        var tersimpan = await db.Users.SingleAsync(u => u.Phone == noHp);
-        Assert.Equal([UserRole.Klien], tersimpan.Roles);
+        var user = await BacaUserNimAsync(nim);
+        Assert.NotNull(user.PasswordHash);
+        Assert.DoesNotContain(UjiAkun.PasswordUji, user.PasswordHash);
     }
 
     [Fact]
     public async Task MemintaPeranRunnerSaatMendaftarTidakBerpengaruh()
     {
-        // Inti aturannya: DTO tidak punya field peran, jadi kiriman ini diabaikan
-        // mentah-mentah. Kalau suatu hari ada yang menambahkan field itu supaya fleksibel,
-        // tes ini yang jatuh.
-        var klien = Klien();
-        var noHp = NomorBaru();
-        var badan = new StringContent(
-            JsonSerializer.Serialize(new
-            {
-                Nama = "Penyusup",
-                NoHp = noHp,
-                Password = PasswordUji,
-                Roles = new[] { "Runner", "Admin" },
-                Role = "Admin",
-            }),
-            Encoding.UTF8,
-            "application/json");
+        var nim = UjiAkun.NimBaru();
+        (await UjiAkun.DaftarAsync(
+            Klien(), nim, UjiAkun.NomorBaru(),
+            tambahan: new Dictionary<string, string> { ["Roles"] = "Runner", ["StatusVerifikasi"] = "Disetujui" }))
+            .EnsureSuccessStatusCode();
 
-        var jawaban = await klien.PostAsync("/api/auth/daftar", badan);
+        var user = await BacaUserNimAsync(nim);
+        Assert.Equal([UserRole.Klien], user.Roles);
+        Assert.Equal(StatusVerifikasi.Menunggu, user.StatusVerifikasi);
+    }
 
-        Assert.Equal(HttpStatusCode.Accepted, jawaban.StatusCode);
+    [Fact]
+    public async Task FotoYangBukanKtmDitolakDanTidakMasukAntrean()
+    {
+        pabrik.Ktm.Hasil = new HasilPemeriksaanKtm(false, AturanKtm.AlasanBukanKtm);
+        var nim = UjiAkun.NimBaru();
+
+        var jawaban = await UjiAkun.DaftarAsync(Klien(), nim, UjiAkun.NomorBaru());
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, jawaban.StatusCode);
+        Assert.Contains("tidak terbaca sebagai KTM", await jawaban.Content.ReadAsStringAsync());
 
         using var lingkup = pabrik.Services.CreateScope();
         var db = lingkup.ServiceProvider.GetRequiredService<AppDbContext>();
-        var tersimpan = await db.Users.SingleAsync(u => u.Phone == noHp);
-        Assert.Equal([UserRole.Klien], tersimpan.Roles);
+        Assert.False(await db.Users.AnyAsync(u => u.Nim == nim));
     }
 
     [Fact]
-    public async Task TokenYangDiterbitkanTidakMembawaPeranRunner()
+    public async Task BerkasYangBukanGambarDitolakSebelumOcr()
     {
-        var klien = Klien();
-        var noHp = await DaftarAsync(Klien(), NomorBaru());
+        pabrik.Ktm.Tersedia = false; // kalau OCR sampai dipanggil, jawabannya 503, bukan 400
 
-        var masuk = await MasukAsync(klien, noHp);
+        var jawaban = await UjiAkun.DaftarAsync(
+            Klien(), UjiAkun.NimBaru(), UjiAkun.NomorBaru(), foto: "bukan gambar"u8.ToArray());
 
-        Assert.Equal(["Klien"], masuk.User.Roles);
-        Assert.DoesNotContain("Runner", masuk.User.Roles);
+        Assert.Equal(HttpStatusCode.BadRequest, jawaban.StatusCode);
     }
 
     [Fact]
-    public async Task DaftarMenjawabSamaUntukNomorYangAdaMaupunTidak()
+    public async Task TanpaFotoKtmDitolak()
     {
-        // Dulu yang kedua dijawab 409 "Nomor sudah terdaftar", dan itu membuka kembali
-        // persis kebocoran yang ditutup di minta-kode: cukup coba daftar dengan nomor
-        // seseorang, dan jawabannya menyebutkan apakah ia pelanggan di sini.
-        var klien = Klien();
-        var terdaftar = await DaftarAsync(klien, NomorBaru());
-        var asing = NomorBaru();
+        var isi = new MultipartFormDataContent
+        {
+            { new StringContent("Dina"), "Nama" },
+            { new StringContent(UjiAkun.NimBaru()), "Nim" },
+            { new StringContent(UjiAkun.NomorBaru()), "NoHp" },
+            { new StringContent(UjiAkun.PasswordUji), "Password" },
+        };
 
-        var lagi = await klien.PostAsJsonAsync(
-            "/api/auth/daftar",
-            new { Nama = "Kembar", NoHp = terdaftar, Password = PasswordUji });
-        var baru = await klien.PostAsJsonAsync(
-            "/api/auth/daftar",
-            new { Nama = "Sari", NoHp = asing, Password = PasswordUji });
+        var jawaban = await Klien().PostAsync("/api/auth/daftar", isi);
 
-        Assert.Equal(HttpStatusCode.Accepted, lagi.StatusCode);
-        Assert.Equal(lagi.StatusCode, baru.StatusCode);
-        Assert.Equal(
-            await lagi.Content.ReadAsStringAsync(),
-            await baru.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.BadRequest, jawaban.StatusCode);
     }
 
     [Fact]
-    public async Task MendaftarUlangTidakMengubahAkunYangSudahAda()
+    public async Task OcrYangMatiDijawab503DenganPesanJelas()
     {
-        // Nama pemilik akun adalah hal terakhir yang boleh disentuh orang yang cuma menebak
-        // nomor. Kalau pendaftaran ulang menimpanya, endpoint ini berubah dari bocor jadi
-        // merusak.
-        var klien = Klien();
-        var noHp = await DaftarAsync(klien, NomorBaru(), nama: "Dina Rahmawati");
+        pabrik.Ktm.Tersedia = false;
 
-        await klien.PostAsJsonAsync(
-            "/api/auth/daftar",
-            new { Nama = "Penyusup", NoHp = noHp, Password = "passwordLain99" });
+        var jawaban = await UjiAkun.DaftarAsync(Klien(), UjiAkun.NimBaru(), UjiAkun.NomorBaru());
 
-        using var lingkup = pabrik.Services.CreateScope();
-        var db = lingkup.ServiceProvider.GetRequiredService<AppDbContext>();
-        var tersimpan = await db.Users.SingleAsync(u => u.Phone == noHp);
-        Assert.Equal("Dina Rahmawati", tersimpan.Name);
-    }
-
-    [Fact]
-    public async Task MendaftarUlangTidakMelahirkanAkunKedua()
-    {
-        var klien = Klien();
-        var noHp = await DaftarAsync(klien, NomorBaru());
-
-        await klien.PostAsJsonAsync(
-            "/api/auth/daftar",
-            new { Nama = "Kembar", NoHp = noHp, Password = "passwordLain99" });
-
-        using var lingkup = pabrik.Services.CreateScope();
-        var db = lingkup.ServiceProvider.GetRequiredService<AppDbContext>();
-        Assert.Equal(1, await db.Users.CountAsync(u => u.Phone == noHp));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, jawaban.StatusCode);
     }
 
     [Theory]
-    [InlineData("")]
-    [InlineData("bukan-nomor")]
+    [InlineData("123")]
+    [InlineData("0210511087")]
+    [InlineData("22105110870")]
+    [InlineData("22105x1087")]
+    public async Task NimYangBentuknyaSalahDitolak(string nim)
+    {
+        var jawaban = await UjiAkun.DaftarAsync(Klien(), nim, UjiAkun.NomorBaru());
+
+        Assert.Equal(HttpStatusCode.BadRequest, jawaban.StatusCode);
+    }
+
+    [Theory]
     [InlineData("12345")]
-    [InlineData("081")]
-    [InlineData("0812345678901234567890")]
+    [InlineData("6281234567890")]
+    [InlineData("08abc1234567")]
     public async Task NomorYangBentuknyaSalahDitolak(string noHp)
     {
-        var jawaban = await Klien().PostAsJsonAsync(
-            "/api/auth/daftar",
-            new { Nama = "Dina", NoHp = noHp, Password = PasswordUji });
+        var jawaban = await UjiAkun.DaftarAsync(Klien(), UjiAkun.NimBaru(), noHp);
 
         Assert.Equal(HttpStatusCode.BadRequest, jawaban.StatusCode);
     }
 
     [Fact]
-    public async Task NamaYangTerlaluPanjangDitolak()
+    public async Task NimYangSedangMenungguTidakBisaDidaftarkanLagi()
     {
-        var jawaban = await Klien().PostAsJsonAsync(
-            "/api/auth/daftar",
-            new
-            {
-                Nama = Panjang(BatasMasukan.Nama + 1),
-                NoHp = NomorBaru(),
-                Password = PasswordUji,
-            });
+        var nim = UjiAkun.NimBaru();
+        (await UjiAkun.DaftarAsync(Klien(), nim, UjiAkun.NomorBaru())).EnsureSuccessStatusCode();
 
-        Assert.Equal(HttpStatusCode.BadRequest, jawaban.StatusCode);
+        var jawaban = await UjiAkun.DaftarAsync(Klien(), nim, UjiAkun.NomorBaru());
+
+        Assert.Equal(HttpStatusCode.Conflict, jawaban.StatusCode);
+        Assert.Contains("menunggu verifikasi", await jawaban.Content.ReadAsStringAsync());
     }
 
     [Fact]
-    public async Task MintaKodeMenjawabSamaUntukNomorYangAdaMaupunTidak()
+    public async Task NimYangSudahDisetujuiTidakBisaDidaftarkanLagi()
     {
-        // Jawaban yang berbeda mengubah endpoint ini jadi alat memeriksa siapa saja yang
-        // punya akun, cukup dengan mencoba nomor satu per satu.
-        var klien = Klien();
-        var terdaftar = await DaftarAsync(klien, NomorBaru());
-        var asing = NomorBaru();
+        var (nim, _) = await DaftarDanSetujuiAsync();
 
-        var jawabanTerdaftar = await klien.PostAsJsonAsync("/api/auth/minta-kode", new { NoHp = terdaftar });
-        var jawabanAsing = await klien.PostAsJsonAsync("/api/auth/minta-kode", new { NoHp = asing });
+        var jawaban = await UjiAkun.DaftarAsync(Klien(), nim, UjiAkun.NomorBaru(), "Penyusup");
 
-        Assert.Equal(jawabanTerdaftar.StatusCode, jawabanAsing.StatusCode);
-        Assert.Equal(HttpStatusCode.Accepted, jawabanAsing.StatusCode);
-        Assert.Null(pabrik.Otp.KodeUntuk(asing));
+        Assert.Equal(HttpStatusCode.Conflict, jawaban.StatusCode);
+        Assert.Equal("Dina Rahmawati", (await BacaUserNimAsync(nim)).Name);
     }
 
     [Fact]
-    public async Task KodeYangSalahDitolak()
+    public async Task NomorHpYangDipakaiAkunLainDitolak()
     {
-        var klien = Klien();
-        var noHp = await DaftarAsync(klien, NomorBaru());
-        var mulai = await klien.PostAsJsonAsync(
-            "/api/auth/masuk-password", new { NoHp = noHp, Password = PasswordUji });
-        var tantangan = (await mulai.Content.ReadFromJsonAsync<TantanganMasukResponse>())!;
+        var (_, noHp) = await DaftarDanSetujuiAsync();
 
-        var jawaban = await klien.PostAsJsonAsync(
-            "/api/auth/masuk",
-            new { NoHp = noHp, Kode = "000000", tantangan.Tantangan });
+        var jawaban = await UjiAkun.DaftarAsync(Klien(), UjiAkun.NimBaru(), noHp);
 
-        Assert.Equal(HttpStatusCode.Unauthorized, jawaban.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, jawaban.StatusCode);
     }
 
     [Fact]
-    public async Task KodeHanyaBisaDipakaiSekali()
+    public async Task NimYangDitolakBolehMendaftarUlangDanKembaliKeAntrean()
     {
-        var klien = Klien();
-        var noHp = await DaftarAsync(klien, NomorBaru());
-        var mulai = await klien.PostAsJsonAsync(
-            "/api/auth/masuk-password", new { NoHp = noHp, Password = PasswordUji });
-        var tantangan = (await mulai.Content.ReadFromJsonAsync<TantanganMasukResponse>())!;
-        var kode = pabrik.Otp.KodeUntuk(noHp);
+        var nim = UjiAkun.NimBaru();
+        (await UjiAkun.DaftarAsync(Klien(), nim, UjiAkun.NomorBaru(), "Nama Lama")).EnsureSuccessStatusCode();
+        var pertama = await BacaUserNimAsync(nim);
 
-        var pertama = await klien.PostAsJsonAsync(
-            "/api/auth/masuk", new { NoHp = noHp, Kode = kode, tantangan.Tantangan });
-        var kedua = await klien.PostAsJsonAsync(
-            "/api/auth/masuk", new { NoHp = noHp, Kode = kode, tantangan.Tantangan });
-
-        Assert.Equal(HttpStatusCode.OK, pertama.StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, kedua.StatusCode);
-    }
-
-    [Fact]
-    public async Task KodeHangusSetelahLimaTebakanSalah()
-    {
-        var klien = Klien();
-        var noHp = await DaftarAsync(klien, NomorBaru());
-        var mulai = await klien.PostAsJsonAsync(
-            "/api/auth/masuk-password", new { NoHp = noHp, Password = PasswordUji });
-        var tantangan = (await mulai.Content.ReadFromJsonAsync<TantanganMasukResponse>())!;
-        var kode = pabrik.Otp.KodeUntuk(noHp);
-
-        for (var i = 0; i < 5; i++)
+        using (var lingkup = pabrik.Services.CreateScope())
         {
-            await klien.PostAsJsonAsync(
-                "/api/auth/masuk",
-                new { NoHp = noHp, Kode = "000000", tantangan.Tantangan });
+            var db = lingkup.ServiceProvider.GetRequiredService<AppDbContext>();
+            var user = await db.Users.SingleAsync(u => u.Nim == nim);
+            user.StatusVerifikasi = StatusVerifikasi.Ditolak;
+            user.AlasanPenolakan = "Foto buram.";
+            await db.SaveChangesAsync();
         }
 
-        // Kode yang benar pun tidak berlaku lagi. Enam angka cuma sejuta kemungkinan, jadi
-        // tanpa batas percobaan ia bisa ditebak habis-habisan.
-        var denganKodeBenar = await klien.PostAsJsonAsync(
-            "/api/auth/masuk", new { NoHp = noHp, Kode = kode, tantangan.Tantangan });
+        var noHpBaru = UjiAkun.NomorBaru();
+        var jawaban = await UjiAkun.DaftarAsync(Klien(), nim, noHpBaru, "Nama Baru", "passwordBaru99");
 
-        Assert.Equal(HttpStatusCode.Unauthorized, denganKodeBenar.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, jawaban.StatusCode);
+        var kedua = await BacaUserNimAsync(nim);
+        Assert.Equal(pertama.Id, kedua.Id);
+        Assert.Equal("Nama Baru", kedua.Name);
+        Assert.Equal(noHpBaru, kedua.Phone);
+        Assert.Equal(StatusVerifikasi.Menunggu, kedua.StatusVerifikasi);
+        Assert.Null(kedua.AlasanPenolakan);
+        Assert.NotEqual(pertama.FotoKtm, kedua.FotoKtm);
+    }
+
+    // --- Masuk ---
+
+    [Fact]
+    public async Task AkunYangMenungguVerifikasiBelumBisaMasuk()
+    {
+        var nim = UjiAkun.NimBaru();
+        (await UjiAkun.DaftarAsync(Klien(), nim, UjiAkun.NomorBaru())).EnsureSuccessStatusCode();
+
+        var jawaban = await MasukAsync(Klien(), nim);
+
+        Assert.Equal(HttpStatusCode.Forbidden, jawaban.StatusCode);
+        using var json = JsonDocument.Parse(await jawaban.Content.ReadAsStringAsync());
+        Assert.Equal("Menunggu", json.RootElement.GetProperty("statusVerifikasi").GetString());
+        Assert.Contains("1x24 jam", json.RootElement.GetProperty("detail").GetString());
     }
 
     [Fact]
-    public async Task MasukTanpaMintaKodeDitolak()
+    public async Task AkunYangDitolakMelihatAlasannyaSaatMasuk()
     {
-        var klien = Klien();
-        var noHp = await DaftarAsync(klien, NomorBaru());
+        var nim = UjiAkun.NimBaru();
+        (await UjiAkun.DaftarAsync(Klien(), nim, UjiAkun.NomorBaru())).EnsureSuccessStatusCode();
+        using (var lingkup = pabrik.Services.CreateScope())
+        {
+            var db = lingkup.ServiceProvider.GetRequiredService<AppDbContext>();
+            var user = await db.Users.SingleAsync(u => u.Nim == nim);
+            user.StatusVerifikasi = StatusVerifikasi.Ditolak;
+            user.AlasanPenolakan = "NIM di KTM tidak terbaca";
+            await db.SaveChangesAsync();
+        }
 
-        var jawaban = await klien.PostAsJsonAsync(
-            "/api/auth/masuk",
-            new { NoHp = noHp, Kode = "123456", Tantangan = "tidak-ada" });
+        var jawaban = await MasukAsync(Klien(), nim);
+
+        Assert.Equal(HttpStatusCode.Forbidden, jawaban.StatusCode);
+        var isi = await jawaban.Content.ReadAsStringAsync();
+        Assert.Contains("NIM di KTM tidak terbaca", isi);
+        Assert.Contains("Ditolak", isi);
+    }
+
+    [Fact]
+    public async Task StatusVerifikasiTidakDisebutKalauPasswordSalah()
+    {
+        var nim = UjiAkun.NimBaru();
+        (await UjiAkun.DaftarAsync(Klien(), nim, UjiAkun.NomorBaru())).EnsureSuccessStatusCode();
+
+        var jawaban = await MasukAsync(Klien(), nim, "passwordSalah1");
 
         Assert.Equal(HttpStatusCode.Unauthorized, jawaban.StatusCode);
+        Assert.DoesNotContain("Menunggu", await jawaban.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task SetelahDisetujuiBisaMasukDenganNimDanPassword()
+    {
+        var (nim, noHp) = await DaftarDanSetujuiAsync();
+
+        var jawaban = await MasukAsync(Klien(), nim);
+
+        jawaban.EnsureSuccessStatusCode();
+        var isi = (await jawaban.Content.ReadFromJsonAsync<MasukResponse>())!;
+        Assert.False(string.IsNullOrEmpty(isi.Token));
+        Assert.Equal(nim, isi.User.Nim);
+        Assert.Equal(noHp, isi.User.NoHp);
+        Assert.Equal(["Klien"], isi.User.Roles);
+    }
+
+    [Fact]
+    public async Task AkunTanpaNimMasukDenganNomorHp()
+    {
+        var noHp = UjiAkun.NomorBaru();
+        using (var lingkup = pabrik.Services.CreateScope())
+        {
+            var db = lingkup.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Users.Add(new User
+            {
+                Name = "Runner Mitra",
+                Phone = noHp,
+                PasswordHash = UjiAkun.Hash(),
+                Roles = [UserRole.Klien, UserRole.Runner],
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var jawaban = await MasukAsync(Klien(), noHp);
+
+        jawaban.EnsureSuccessStatusCode();
+        var isi = (await jawaban.Content.ReadFromJsonAsync<MasukResponse>())!;
+        Assert.Contains("Runner", isi.User.Roles);
+    }
+
+    [Fact]
+    public async Task IdentitasTidakTerdaftarDanPasswordSalahDijawabSama()
+    {
+        var (nim, _) = await DaftarDanSetujuiAsync();
+
+        var salahPassword = await MasukAsync(Klien(), nim, "bukanPassword1");
+        var tidakAda = await MasukAsync(Klien(), UjiAkun.NimBaru());
+
+        Assert.Equal(HttpStatusCode.Unauthorized, salahPassword.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, tidakAda.StatusCode);
+        Assert.Equal(
+            await salahPassword.Content.ReadAsStringAsync(),
+            await tidakAda.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task TebakanPasswordBeruntunDikunciSementara()
+    {
+        var (nim, _) = await DaftarDanSetujuiAsync();
+        var klien = Klien();
+
+        for (var i = 0; i < Auth.BatasLaju.GagalMasukPerAkun; i++)
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, (await MasukAsync(klien, nim, "salah" + i + "xyz")).StatusCode);
+        }
+
+        // Password benar pun ditahan selama terkunci.
+        var jawaban = await MasukAsync(klien, nim);
+        Assert.Equal(HttpStatusCode.TooManyRequests, jawaban.StatusCode);
+        Assert.True(jawaban.Headers.Contains("Retry-After"));
+    }
+
+    [Fact]
+    public async Task MasukBerhasilMenghapusHitunganSalah()
+    {
+        var (nim, _) = await DaftarDanSetujuiAsync();
+        var klien = Klien();
+
+        for (var i = 0; i < Auth.BatasLaju.GagalMasukPerAkun - 1; i++)
+        {
+            await MasukAsync(klien, nim, "salah" + i + "xyz");
+        }
+
+        (await MasukAsync(klien, nim)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await MasukAsync(klien, nim, "salahLagi1")).StatusCode);
+        (await MasukAsync(klien, nim)).EnsureSuccessStatusCode();
+    }
+
+    [Fact]
+    public async Task EndpointOtpLamaSudahTidakAda()
+    {
+        var klien = Klien();
+        Assert.Equal(
+            HttpStatusCode.NotFound,
+            (await klien.PostAsJsonAsync("/api/auth/minta-kode", new { NoHp = "081234567890" })).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.NotFound,
+            (await klien.PostAsJsonAsync("/api/auth/masuk-password", new { NoHp = "081234567890", Password = "x" })).StatusCode);
     }
 
     [Fact]
     public async Task TokenHasilMasukDiterimaHub()
     {
-        // Bukti bahwa token yang diterbitkan endpoint ini benar-benar dipercaya pipeline
-        // autentikasinya, bukan cuma berbentuk benar.
-        var klien = Klien();
-        var noHp = await DaftarAsync(klien, NomorBaru());
-        var masuk = await MasukAsync(klien, noHp);
+        var klien = await KlienMasukAsync();
 
-        klien.DefaultRequestHeaders.Authorization = new("Bearer", masuk.Token);
         var jawaban = await klien.PostAsync("/hubs/orders/negotiate?negotiateVersion=1", null);
 
         Assert.Equal(HttpStatusCode.OK, jawaban.StatusCode);
     }
 
-    // --- Menyunting profil sendiri ---
+    // --- Password dan nomor HP sendiri ---
 
-    private async Task<HttpClient> KlienMasukAsync(string nama = "Dina Rahmawati")
+    [Fact]
+    public async Task PasswordBisaDigantiDenganPasswordLama()
+    {
+        var (nim, _) = await DaftarDanSetujuiAsync();
+        var klien = await MasukSebagaiAsync(nim);
+
+        var jawaban = await klien.PostAsJsonAsync(
+            "/api/auth/saya/password",
+            new { PasswordLama = UjiAkun.PasswordUji, Password = "passwordBaru123" });
+
+        jawaban.EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await MasukAsync(Klien(), nim)).StatusCode);
+        (await MasukAsync(Klien(), nim, "passwordBaru123")).EnsureSuccessStatusCode();
+    }
+
+    [Fact]
+    public async Task PasswordLamaSalahDitolak400DanSesiTetapBerlaku()
+    {
+        var (nim, _) = await DaftarDanSetujuiAsync();
+        var klien = await MasukSebagaiAsync(nim);
+
+        var jawaban = await klien.PostAsJsonAsync(
+            "/api/auth/saya/password",
+            new { PasswordLama = "bukanPassword1", Password = "passwordBaru123" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, jawaban.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await klien.GetAsync("/api/auth/saya")).StatusCode);
+    }
+
+    [Fact]
+    public async Task NomorHpBisaDigantiDenganPassword()
+    {
+        var (nim, _) = await DaftarDanSetujuiAsync();
+        var klien = await MasukSebagaiAsync(nim);
+        var baru = UjiAkun.NomorBaru();
+
+        var jawaban = await klien.PostAsJsonAsync(
+            "/api/auth/saya/nomor-hp", new { NoHpBaru = baru, Password = UjiAkun.PasswordUji });
+
+        jawaban.EnsureSuccessStatusCode();
+        Assert.Equal(baru, (await BacaUserNimAsync(nim)).Phone);
+    }
+
+    [Fact]
+    public async Task GantiNomorHpDenganPasswordSalahDitolak()
+    {
+        var (nim, noHp) = await DaftarDanSetujuiAsync();
+        var klien = await MasukSebagaiAsync(nim);
+
+        var jawaban = await klien.PostAsJsonAsync(
+            "/api/auth/saya/nomor-hp", new { NoHpBaru = UjiAkun.NomorBaru(), Password = "salahSekali1" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, jawaban.StatusCode);
+        Assert.Equal(noHp, (await BacaUserNimAsync(nim)).Phone);
+    }
+
+    [Fact]
+    public async Task GantiKeNomorYangDipakaiAkunLainDitolak()
+    {
+        var (_, noHpLain) = await DaftarDanSetujuiAsync();
+        var (nim, _) = await DaftarDanSetujuiAsync();
+        var klien = await MasukSebagaiAsync(nim);
+
+        var jawaban = await klien.PostAsJsonAsync(
+            "/api/auth/saya/nomor-hp", new { NoHpBaru = noHpLain, Password = UjiAkun.PasswordUji });
+
+        Assert.Equal(HttpStatusCode.BadRequest, jawaban.StatusCode);
+    }
+
+    private async Task<HttpClient> MasukSebagaiAsync(string identitas)
     {
         var klien = Klien();
-        var noHp = await DaftarAsync(klien, NomorBaru(), nama);
-        var masuk = await MasukAsync(klien, noHp);
-        klien.DefaultRequestHeaders.Authorization = new("Bearer", masuk.Token);
+        var masuk = await MasukAsync(klien, identitas);
+        masuk.EnsureSuccessStatusCode();
+        var isi = (await masuk.Content.ReadFromJsonAsync<MasukResponse>())!;
+        klien.DefaultRequestHeaders.Authorization = new("Bearer", isi.Token);
         return klien;
     }
+
+    // --- Menyunting profil sendiri ---
 
     [Fact]
     public async Task ProfilSendiriBisaDisuntingNamaDanAlamatnya()
@@ -321,22 +500,11 @@ public class AuthEndpointTests(DatabaseApiFactory pabrik) : IClassFixture<Databa
             new { Nama = "Dina Rahmawati", Alamat = "Kos Melati kamar 7, Jl. Pondok Labu Raya" });
 
         jawaban.EnsureSuccessStatusCode();
-        var sesudah = (await jawaban.Content.ReadFromJsonAsync<UserResponse>())!;
-        Assert.Equal("Dina Rahmawati", sesudah.Nama);
-        Assert.Equal("Kos Melati kamar 7, Jl. Pondok Labu Raya", sesudah.Alamat);
-
-        // Dibaca ulang, bukan dipercaya dari jawaban PUT-nya: yang diuji perubahannya
-        // tersimpan, bukan bahwa endpoint bisa menggemakan kembali apa yang dikirim.
         var dibaca = await klien.GetFromJsonAsync<UserResponse>("/api/auth/saya");
         Assert.Equal("Dina Rahmawati", dibaca!.Nama);
         Assert.Equal("Kos Melati kamar 7, Jl. Pondok Labu Raya", dibaca.Alamat);
     }
 
-    /// <summary>
-    /// Alamat kosong disimpan sebagai null, bukan string kosong. Dua cara menuliskan
-    /// "tidak ada" berarti setiap pembacanya harus memeriksa dua-duanya, dan pengisi
-    /// otomatis di formulir order yang lupa akan mengisinya dengan spasi.
-    /// </summary>
     [Fact]
     public async Task AlamatKosongDisimpanSebagaiNull()
     {
@@ -385,19 +553,11 @@ public class AuthEndpointTests(DatabaseApiFactory pabrik) : IClassFixture<Databa
         Assert.Equal(HttpStatusCode.BadRequest, jawaban.StatusCode);
     }
 
-    /// <summary>
-    /// Yang paling penting dijaga di endpoint ini. Peran dan nomor HP tidak ada di
-    /// kontraknya, dan field yang tidak ada di kontrak diabaikan diam-diam oleh
-    /// pengurai JSON — jadi satu-satunya cara membuktikan ia benar-benar diabaikan
-    /// adalah mengirimnya dan melihat keduanya tidak berubah.
-    /// </summary>
     [Fact]
-    public async Task PeranDanNomorHpTidakBisaDiubahLewatProfil()
+    public async Task PeranNimDanNomorHpTidakBisaDiubahLewatProfil()
     {
-        var klien = Klien();
-        var noHp = await DaftarAsync(klien, NomorBaru());
-        var masuk = await MasukAsync(klien, noHp);
-        klien.DefaultRequestHeaders.Authorization = new("Bearer", masuk.Token);
+        var (nim, noHp) = await DaftarDanSetujuiAsync();
+        var klien = await MasukSebagaiAsync(nim);
 
         var jawaban = await klien.PutAsJsonAsync("/api/auth/saya", new
         {
@@ -405,11 +565,13 @@ public class AuthEndpointTests(DatabaseApiFactory pabrik) : IClassFixture<Databa
             Alamat = (string?)null,
             Roles = new[] { "Admin" },
             NoHp = "081100000000",
+            Nim = "2399999999",
         });
 
         jawaban.EnsureSuccessStatusCode();
         var sesudah = (await jawaban.Content.ReadFromJsonAsync<UserResponse>())!;
         Assert.Equal(noHp, sesudah.NoHp);
+        Assert.Equal(nim, sesudah.Nim);
         Assert.Equal(["Klien"], sesudah.Roles);
     }
 

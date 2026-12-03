@@ -91,37 +91,55 @@ class ApiAuthRepository implements AuthRepository {
   }
 
   @override
-  Future<void> daftar({
+  Future<HasilPendaftaran> daftar({
     required String nama,
+    required String nim,
     required String noHp,
     required String password,
+    required String namaBerkasKtm,
+    required List<int> fotoKtm,
   }) async {
-    // Jawabannya sengaja tidak dibaca: server menjawab 202 tanpa badan, sama untuk
-    // nomor yang terdaftar maupun belum. Lihat alasannya di kontrak.
-    await _klien.post(
+    final jawaban = await _klien.postBerkas(
       '/api/auth/daftar',
+      kolom: 'FotoKtm',
+      // Nama berkasnya tidak menentukan apa pun di server: jenis gambarnya
+      // ditentukan dari isinya, dan nama simpanannya dibuat server sendiri.
+      namaBerkas: namaBerkasKtm,
+      isi: fotoKtm,
       // Perhatikan tidak ada peran di sini. Menambahkannya tidak akan berpengaruh,
       // karena DTO di server memang tidak punya tempatnya, tapi mengirimnya tetap
       // salah: kode yang meminta sesuatu yang tidak boleh diberikan akan dibaca
       // orang berikutnya sebagai sesuatu yang seharusnya bisa.
-      badan: {'nama': nama.trim(), 'noHp': noHp.trim(), 'password': password},
+      kolomTeks: {
+        'Nama': nama.trim(),
+        'Nim': nim.trim(),
+        'NoHp': noHp.trim(),
+        'Password': password,
+      },
+    );
+
+    final pesan = jawaban['pesan'];
+    final batas = DateTime.tryParse(
+      jawaban['batasVerifikasiPada']?.toString() ?? '',
+    );
+    return HasilPendaftaran(
+      pesan: pesan is String && pesan.isNotEmpty
+          ? pesan
+          : 'Pendaftaran terkirim. Admin akan memverifikasi KTM-mu paling '
+                'lambat 1x24 jam.',
+      batasVerifikasi:
+          batas?.toLocal() ?? DateTime.now().add(const Duration(hours: 24)),
     );
   }
 
   @override
-  Future<void> mintaKode({required String noHp}) async {
-    await _klien.post('/api/auth/minta-kode', badan: {'noHp': noHp.trim()});
-  }
-
-  @override
   Future<AppUser> masuk({
-    required String noHp,
-    required String kode,
-    required String tantangan,
+    required String identitas,
+    required String password,
   }) async {
     final jawaban = await _klien.post(
       '/api/auth/masuk',
-      badan: {'noHp': noHp.trim(), 'kode': kode.trim(), 'tantangan': tantangan},
+      badan: {'identitas': identitas.trim(), 'password': password},
     );
 
     final token = jawaban['token'];
@@ -142,30 +160,13 @@ class ApiAuthRepository implements AuthRepository {
   }
 
   @override
-  Future<String> masukPassword({
-    required String noHp,
-    required String password,
-  }) async {
-    final jawaban = await _klien.post(
-      '/api/auth/masuk-password',
-      badan: {'noHp': noHp.trim(), 'password': password},
-    );
-
-    final tantangan = jawaban['tantangan'];
-    if (tantangan is! String || tantangan.isEmpty) {
-      throw StateError('Jawaban verifikasi password tidak membawa tantangan.');
-    }
-    return tantangan;
-  }
-
-  @override
   Future<AppUser> aturPassword({
-    required String kode,
+    String? passwordLama,
     required String password,
   }) async {
     final jawaban = await _klien.post(
       '/api/auth/saya/password',
-      badan: {'kode': kode.trim(), 'password': password},
+      badan: {'passwordLama': ?passwordLama, 'password': password},
     );
 
     final user = _bacaUser(jawaban);
@@ -181,9 +182,7 @@ class ApiAuthRepository implements AuthRepository {
     final jawaban = await _klien.put(
       '/api/auth/saya',
       // Perhatikan tidak ada peran dan tidak ada nomor HP di sini, sama seperti di
-      // [daftar]: DTO di server memang tidak punya tempatnya, dan mengirimnya tetap
-      // salah karena kode yang meminta sesuatu yang tidak boleh diberikan akan
-      // dibaca orang berikutnya sebagai sesuatu yang seharusnya bisa.
+      // [daftar]: DTO di server memang tidak punya tempatnya.
       badan: {
         'nama': nama.trim(),
         'alamat': bersih == null || bersih.isEmpty ? null : bersih,
@@ -192,9 +191,7 @@ class ApiAuthRepository implements AuthRepository {
 
     // Diambil dari jawaban server, bukan dirakit dari apa yang barusan dikirim.
     // Server yang memutuskan bentuk akhirnya — ia memangkas spasi dan menyimpan
-    // alamat kosong sebagai null — dan menebaknya sendiri di sini berarti layar
-    // menampilkan sesuatu yang berbeda dari yang tersimpan sampai aplikasi dibuka
-    // lagi.
+    // alamat kosong sebagai null.
     final user = _bacaUser(jawaban);
     _userAktif = user;
     _controller.add(user);
@@ -202,29 +199,17 @@ class ApiAuthRepository implements AuthRepository {
   }
 
   @override
-  Future<void> mintaKodeGantiNomor({required String noHpBaru}) async {
-    // Jawabannya sengaja tidak dibaca, sama seperti [mintaKode]: 202 tanpa badan
-    // kalau kodenya terkirim. Kalau nomornya ditolak (sama dengan sekarang, atau
-    // sudah dipakai akun lain) atau kena batas laju, `KlienApi` melempar
-    // `GalatApi` yang pesannya sudah layak ditampilkan apa adanya.
-    await _klien.post(
-      '/api/auth/saya/nomor-hp/minta-kode',
-      badan: {'noHpBaru': noHpBaru.trim()},
-    );
-  }
-
-  @override
-  Future<AppUser> konfirmasiGantiNomor({
+  Future<AppUser> gantiNomorHp({
     required String noHpBaru,
-    required String kode,
+    required String password,
   }) async {
+    // Password salah dijawab 400, bukan 401, supaya salah ketik tidak dianggap
+    // sesi ditolak dan mengeluarkan penggunanya.
     final jawaban = await _klien.post(
-      '/api/auth/saya/nomor-hp/konfirmasi',
-      badan: {'noHpBaru': noHpBaru.trim(), 'kode': kode.trim()},
+      '/api/auth/saya/nomor-hp',
+      badan: {'noHpBaru': noHpBaru.trim(), 'password': password},
     );
 
-    // Diambil dari jawaban server, mengikuti pola yang sama dengan
-    // [perbaruiProfil]: server yang memutuskan bentuk akhirnya.
     final user = _bacaUser(jawaban);
     _userAktif = user;
     _controller.add(user);
@@ -264,17 +249,16 @@ class ApiAuthRepository implements AuthRepository {
   }
 
   @override
-  Future<void> hapusAkun({required String kode}) async {
+  Future<void> hapusAkun({required String password}) async {
     final user = _userAktif;
     if (user == null) throw StateError('Belum masuk');
 
-    // Nomornya diambil dari akun yang sedang masuk, bukan diketik ulang: yang
-    // dibuktikan lewat kode adalah kepemilikan nomor ITU. Server menolak (400)
-    // kalau kodenya salah dan sesi tidak disentuh sama sekali, jadi salah ketik
-    // tidak mengeluarkan siapa pun.
+    // Identitasnya diambil dari akun yang sedang masuk, bukan diketik ulang. Server
+    // menolak (400) kalau passwordnya salah dan sesi tidak disentuh sama sekali,
+    // jadi salah ketik tidak mengeluarkan siapa pun.
     await _klien.post(
       '/api/akun/hapus',
-      badan: {'noHp': user.noHp, 'kode': kode.trim()},
+      badan: {'identitas': user.identitasMasuk, 'password': password},
     );
 
     // Berhasil: akunnya sudah tidak ada di server, dan token yang masih berlaku
@@ -306,6 +290,7 @@ class ApiAuthRepository implements AuthRepository {
       alamat: isi['alamat'] as String?,
       roles: _bacaPeran(isi['roles']),
       punyaPassword: isi['punyaPassword'] as bool? ?? false,
+      nim: isi['nim'] as String?,
     );
   }
 

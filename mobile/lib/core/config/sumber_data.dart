@@ -35,12 +35,12 @@ class KonfigurasiSumberData {
   ///     menguji tiruan padahal sedang menembak server; jatuh ke `tiruan`
   ///     membuat build rilis membawa data karangan.
   ///   - Tiruan di build rilis ditolak mentah-mentah. Di dalamnya ada pengalih
-  ///     akun yang bisa menjadi siapa saja tanpa kode masuk, dan panel yang
+  ///     akun yang bisa menjadi siapa saja tanpa password, dan panel yang
   ///     menandai order mana pun lunas. Aplikasi yang gagal menyala terang-terangan
   ///     jauh lebih baik daripada aplikasi yang menyala dengan pintu itu terbuka.
   ///
   /// Pola yang sama sudah dipakai backend: servernya menolak menyala di luar
-  /// Development kalau pengirim OTP sungguhan belum didaftarkan.
+  /// Development kalau konfigurasi pentingnya (misal kunci JWT) belum diisi.
   /// [nilai] ada supaya penolakannya bisa dibuktikan di tes. [pilihan] adalah
   /// konstanta waktu-kompilasi, jadi tanpa parameter ini satu-satunya cara menguji
   /// nilai salah ketik adalah menjalankan ulang seluruh tes dengan `--dart-define`

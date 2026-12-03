@@ -90,8 +90,8 @@ public class HalamanPublikTests(ApiFactory pabrik) : IClassFixture<ApiFactory>
     }
 
     /// <summary>
-    /// Penyedia pengirim OTP belum diputuskan mitra (Meta atau Twilio, dua-duanya belum aktif).
-    /// Menyebut namanya di halaman publik adalah klaim yang belum benar.
+    /// Tidak ada lagi kode OTP lewat WhatsApp; halaman publik tidak boleh menyebut penyedia
+    /// pengirim kode yang sudah tidak dipakai.
     /// </summary>
     [Theory]
     [InlineData("/kebijakan-privasi")]
@@ -101,6 +101,7 @@ public class HalamanPublikTests(ApiFactory pabrik) : IClassFixture<ApiFactory>
     {
         var (_, isi) = await BacaAsync(pabrik.CreateClient(), jalur);
 
+        Assert.DoesNotContain("OTP", isi, StringComparison.Ordinal);
         Assert.DoesNotContain("WhatsApp", isi, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Twilio", isi, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Meta", isi, StringComparison.Ordinal);
@@ -178,9 +179,10 @@ public class HalamanPublikTests(ApiFactory pabrik) : IClassFixture<ApiFactory>
     {
         var (_, isi) = await BacaAsync(pabrik.CreateClient(), "/hapus-akun");
 
-        // Dua endpoint yang benar-benar ada: kode lewat alur masuk, penghapusan lewat AkunController.
-        Assert.Contains("/api/auth/minta-kode", isi);
+        // Endpoint yang benar-benar ada, dibuktikan dengan identitas + password.
+        Assert.DoesNotContain("/api/auth/minta-kode", isi);
         Assert.Contains("/api/akun/hapus", isi);
+        Assert.Contains("type=\"password\"", isi);
         Assert.Contains("type=\"checkbox\"", isi);
         Assert.Contains("tidak bisa dikembalikan", isi);
         Assert.Contains("href=\"/kebijakan-privasi#hapus\"", isi);

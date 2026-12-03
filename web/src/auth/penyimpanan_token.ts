@@ -9,9 +9,8 @@
  * berikutnya membuka laptop itu.
  *
  * Bedanya dengan menyimpan di memori saja: tanpa penyimpanan, satu tekan F5 mengeluarkan
- * admin dari dashboard. Kode masuk dikirim lewat SMS dan berbiaya per pesan (lihat
- * PembatasOtp di backend), jadi memaksa masuk ulang setiap muat ulang bukan cuma menjengkelkan,
- * tapi juga menghabiskan uang mitra.
+ * admin dari dashboard, dan memaksa mengetik password ulang setiap muat ulang cuma
+ * menjengkelkan tanpa menambah keamanan apa pun.
  *
  * Yang harus ditulis terbuka: penyimpanan mana pun yang bisa dibaca JavaScript tidak
  * menahan XSS. Yang menjaga dari itu bukan berkas ini melainkan tidak adanya HTML kiriman

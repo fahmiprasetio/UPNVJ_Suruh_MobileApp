@@ -965,16 +965,34 @@ namespace UpnvjSuruh.Api.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<string>("AlasanPenolakan")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("DeletedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("DiverifikasiOlehAdminId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("DiverifikasiPada")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FotoKtm")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Nim")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
 
                     b.Property<string>("PasswordHash")
                         .HasMaxLength(200)
@@ -989,6 +1007,9 @@ namespace UpnvjSuruh.Api.Migrations
                         .IsRequired()
                         .HasColumnType("integer[]");
 
+                    b.Property<int>("StatusVerifikasi")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime?>("SuspendedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -999,6 +1020,9 @@ namespace UpnvjSuruh.Api.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
+                    b.Property<DateTime?>("VerifikasiDiajukanPada")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<uint>("xmin")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAddOrUpdate()
@@ -1007,8 +1031,13 @@ namespace UpnvjSuruh.Api.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("Nim")
+                        .IsUnique();
+
                     b.HasIndex("Phone")
                         .IsUnique();
+
+                    b.HasIndex("StatusVerifikasi", "VerifikasiDiajukanPada");
 
                     b.ToTable("Users");
                 });

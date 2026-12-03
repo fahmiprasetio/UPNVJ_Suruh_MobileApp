@@ -8,30 +8,29 @@ namespace UpnvjSuruh.Api.Auth;
 /// panjang teks: yang satu menjaga besarnya satu permintaan, yang ini menjaga banyaknya.
 ///
 /// Angkanya ditulis di satu tempat karena ia dipakai di dua lapis yang berbeda, yaitu
-/// middleware pembatas laju di <c>Program.cs</c> dan <see cref="PembatasOtp"/>, dan angka
+/// middleware pembatas laju di <c>Program.cs</c> dan <see cref="PembatasMasuk"/>, dan angka
 /// yang tersebar akan berbeda-beda setelah salah satunya disetel dan yang lain tidak.
 ///
 /// ## Kenapa dua lapis, bukan cukup middleware saja
 ///
-/// Middleware hanya tahu alamat IP pemanggil dan siapa pemilik tokennya. Untuk endpoint
-/// yang mengirim SMS, keduanya bukan yang perlu dijaga: yang perlu dijaga adalah nomor HP
-/// yang disebut di badan permintaan, karena itulah yang menerima SMS-nya dan itulah yang
-/// menagih biaya ke mitra. Penyerang yang berganti IP tetap bisa membanjiri satu korban
-/// kalau batasnya cuma per IP.
+/// Middleware hanya tahu alamat IP pemanggil dan siapa pemilik tokennya. Untuk percobaan
+/// menebak password, keduanya bukan yang perlu dijaga: yang perlu dijaga adalah akun yang
+/// disebut di badan permintaan (NIM atau nomor HP). Penyerang yang berganti IP tetap bisa
+/// menebak password satu korban kalau batasnya cuma per IP.
 ///
 /// ## Kenapa batas per IP dibuat longgar
 ///
 /// Penggunanya mahasiswa satu kampus, dan jaringan kampus menaruh ratusan orang di balik
 /// satu alamat IP. Batas per IP yang ketat akan mengunci seisi gedung karena ulah satu
 /// orang. Karena itu penjagaan yang ketat ditaruh di kunci yang benar-benar menunjuk satu
-/// orang, yaitu nomor HP dan id pengguna, dan batas per IP dibiarkan sebagai jaring kasar
+/// orang, yaitu NIM/nomor HP dan id pengguna, dan batas per IP dibiarkan sebagai jaring kasar
 /// terhadap banjir mentah.
 /// </summary>
 public static class BatasLaju
 {
     // --- Nama kebijakan, dipakai di [EnableRateLimiting(...)] yang cuma menerima string ---
 
-    /// <summary>Endpoint yang boleh dipanggil tanpa token: daftar, minta kode, masuk.</summary>
+    /// <summary>Endpoint yang boleh dipanggil tanpa token: daftar, masuk, hapus akun.</summary>
     public const string KebijakanTamu = "tamu";
 
     /// <summary>Endpoint yang menulis data atas nama pengguna yang sudah masuk.</summary>
@@ -41,25 +40,16 @@ public static class BatasLaju
     public const string KebijakanUnggah = "unggah";
     public const string KebijakanLokasi = "lokasi";
 
-    // --- Per nomor HP ---
+    // --- Per akun (NIM atau nomor HP) ---
 
     /// <summary>
-    /// Berapa kali satu nomor boleh diminta dikirimi kode dalam satu jendela.
-    ///
-    /// Lima cukup untuk orang yang SMS-nya benar-benar tidak sampai lalu mencoba lagi
-    /// beberapa kali. Di atas itu bukan lagi orang yang sedang berusaha masuk.
+    /// Berapa kali password boleh salah untuk satu akun dalam satu jendela sebelum akun itu
+    /// dikunci sementara. Sepuluh cukup longgar untuk salah ketik berulang, dan jauh terlalu
+    /// sedikit untuk menebak password.
     /// </summary>
-    public const int OtpPerNomor = 5;
+    public const int GagalMasukPerAkun = 10;
 
-    public static readonly TimeSpan JendelaOtp = TimeSpan.FromHours(1);
-
-    /// <summary>
-    /// Jarak minimal antara dua permintaan kode untuk nomor yang sama.
-    ///
-    /// Ini yang menahan pengiriman beruntun. Tanpa jeda, jatah satu jendela habis dalam
-    /// satu detik dan korban tetap menerima lima SMS sekaligus.
-    /// </summary>
-    public static readonly TimeSpan JedaAntarOtp = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan JendelaGagalMasuk = TimeSpan.FromMinutes(15);
 
     // --- Per alamat IP ---
 

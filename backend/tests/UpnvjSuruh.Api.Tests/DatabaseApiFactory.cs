@@ -8,6 +8,7 @@ using UpnvjSuruh.Api.Auth;
 using UpnvjSuruh.Api.Data;
 using UpnvjSuruh.Api.Notifikasi;
 using UpnvjSuruh.Api.Domain;
+using UpnvjSuruh.Api.Media;
 using UpnvjSuruh.Api.Payments;
 
 namespace UpnvjSuruh.Api.Tests;
@@ -42,8 +43,10 @@ public class DatabaseApiFactory : ApiFactory, IAsyncLifetime
     protected override string ConnectionString =>
         new NpgsqlConnectionStringBuilder(Induk) { Database = _namaDb }.ConnectionString;
 
-    /// <summary>Kode OTP terakhir yang "dikirim", supaya tes bisa memakainya untuk masuk.</summary>
-    public PengirimOtpPencatat Otp { get; } = new();
+    /// <summary>
+    /// Pemeriksa KTM palsu: tes mengatur sendiri apakah foto dianggap KTM, tanpa Tesseract.
+    /// </summary>
+    public PemeriksaKtmPalsu Ktm { get; } = new();
 
     /// <summary>Notifikasi push yang "dikirim", supaya tes bisa memeriksa isinya.</summary>
     public PengirimNotifikasiPencatat Notifikasi { get; } = new();
@@ -54,8 +57,8 @@ public class DatabaseApiFactory : ApiFactory, IAsyncLifetime
         // penggantian di sini pasti menang tanpa bergantung pada urutan.
         builder.ConfigureTestServices(services =>
         {
-            services.RemoveAll<IPengirimOtp>();
-            services.AddSingleton<IPengirimOtp>(Otp);
+            services.RemoveAll<IPemeriksaKtm>();
+            services.AddSingleton<IPemeriksaKtm>(Ktm);
 
             services.RemoveAll<IPengirimNotifikasi>();
             services.AddSingleton<IPengirimNotifikasi>(Notifikasi);
@@ -106,22 +109,30 @@ public sealed class GatewaySnapPencatat : IPembayaranGateway
 }
 
 /// <summary>
-/// Pengganti pengirim OTP yang mencatat kodenya alih-alih mengirim. Tes butuh kode yang
-/// sungguhan dipakai sistem, bukan kode yang ditebak tes.
+/// Pengganti pemeriksa KTM. Bawaannya meloloskan semua foto; tes yang menguji penolakan
+/// mengisi <see cref="Hasil"/> atau mematikan <see cref="Tersedia"/>.
 /// </summary>
-public class PengirimOtpPencatat : IPengirimOtp
+public class PemeriksaKtmPalsu : IPemeriksaKtm
 {
-    private readonly Dictionary<string, string> _kode = [];
+    public HasilPemeriksaanKtm Hasil { get; set; } = HasilPemeriksaanKtm.Ok;
 
-    public Task KirimAsync(string noHp, string kode, CancellationToken batal = default)
+    public bool Tersedia { get; set; } = true;
+
+    /// <summary>NIM terakhir yang diminta diperiksa.</summary>
+    public string? NimTerakhir { get; private set; }
+
+    public Task<HasilPemeriksaanKtm> PeriksaAsync(
+        byte[] gambar, string ekstensi, string nim, CancellationToken batal)
     {
-        lock (_kode) _kode[noHp] = kode;
-        return Task.CompletedTask;
+        NimTerakhir = nim;
+        if (!Tersedia) throw new PemeriksaKtmTidakTersediaException("Tesseract mati (uji).");
+        return Task.FromResult(Hasil);
     }
 
-    public string? KodeUntuk(string noHp)
+    public void Pulihkan()
     {
-        lock (_kode) return _kode.GetValueOrDefault(noHp);
+        Hasil = HasilPemeriksaanKtm.Ok;
+        Tersedia = true;
     }
 }
 

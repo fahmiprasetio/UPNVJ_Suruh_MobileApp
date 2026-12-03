@@ -17,8 +17,9 @@ import type {
   RekapPayout,
   RincianPayout,
   StatusOrder,
+  StatusVerifikasi,
   Tarif,
-  TantanganMasuk,
+  VerifikasiAkun,
 } from './tipe';
 
 /**
@@ -34,26 +35,14 @@ import type {
  * layar yang memanggil endpoint yang selalu dijawab 403.
  */
 
-export function mulaiMasuk(
-  api: KlienApi,
-  noHp: string,
-  password: string,
-): Promise<TantanganMasuk> {
-  return api.minta<TantanganMasuk>('/api/auth/masuk-password', {
-    metode: 'POST',
-    badan: { noHp, password },
-  });
-}
-
-export function masuk(
-  api: KlienApi,
-  noHp: string,
-  kode: string,
-  tantangan: string,
-): Promise<HasilMasuk> {
+/**
+ * Masuk dengan NIM atau nomor HP (untuk akun tanpa NIM, seperti admin) dan password.
+ * Tidak ada kode OTP: satu langkah, satu permintaan.
+ */
+export function masuk(api: KlienApi, identitas: string, password: string): Promise<HasilMasuk> {
   return api.minta<HasilMasuk>('/api/auth/masuk', {
     metode: 'POST',
-    badan: { noHp, kode, tantangan },
+    badan: { identitas, password },
   });
 }
 
@@ -460,5 +449,39 @@ export function tandaiLunas(
     metode: 'POST',
     badan: { penugasanIds },
     idempotencyKey,
+  });
+}
+
+// --- Verifikasi KTM pendaftar ---
+
+/** Antrean verifikasi menurut status; yang menunggu diurutkan dari yang paling lama. */
+export function daftarVerifikasi(
+  api: KlienApi,
+  status: StatusVerifikasi,
+  sinyal?: AbortSignal,
+): Promise<VerifikasiAkun[]> {
+  return api.minta<VerifikasiAkun[]>('/api/admin/verifikasi', { kueri: { status }, sinyal });
+}
+
+/**
+ * Foto KTM pendaftar sebagai Blob. Diambil lewat klien API (membawa token admin), bukan
+ * dipasang langsung di `<img src>`, karena endpointnya menuntut token.
+ */
+export function ambilFotoKtm(api: KlienApi, userId: string, sinyal?: AbortSignal): Promise<Blob> {
+  return api.mintaBerkas(`/api/admin/verifikasi/${userId}/ktm`, { sinyal });
+}
+
+export function setujuiVerifikasi(api: KlienApi, userId: string): Promise<VerifikasiAkun> {
+  return api.minta<VerifikasiAkun>(`/api/admin/verifikasi/${userId}/setujui`, { metode: 'POST' });
+}
+
+export function tolakVerifikasi(
+  api: KlienApi,
+  userId: string,
+  alasan: string,
+): Promise<VerifikasiAkun> {
+  return api.minta<VerifikasiAkun>(`/api/admin/verifikasi/${userId}/tolak`, {
+    metode: 'POST',
+    badan: { alasan },
   });
 }

@@ -10,6 +10,7 @@ import { HalamanKelolaTarif } from './halaman/kelola_tarif';
 import { HalamanMasuk } from './halaman/masuk';
 import { HalamanPantauanOrder } from './halaman/pantauan_order';
 import { HalamanRekapPembayaran } from './halaman/rekap_pembayaran';
+import { HalamanVerifikasiAkun } from './halaman/verifikasi_akun';
 
 /**
  * Peta alamat dashboard.
@@ -37,6 +38,7 @@ export function App() {
         >
           <Route path="/order" element={<HalamanPantauanOrder />} />
           <Route path="/order/:id" element={<HalamanDetailOrder />} />
+          <Route path="/verifikasi" element={<HalamanVerifikasiAkun />} />
           <Route path="/pengguna" element={<HalamanKelolaPeran />} />
           <Route path="/tarif" element={<HalamanKelolaTarif />} />
           <Route path="/pembayaran" element={<HalamanRekapPembayaran />} />

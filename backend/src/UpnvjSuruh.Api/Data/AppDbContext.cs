@@ -39,6 +39,16 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             // yang cuma membaca.
             entity.HasIndex(u => u.Phone).IsUnique();
 
+            // Satu NIM satu akun, dengan alasan yang sama. Postgres membiarkan banyak NULL
+            // di index unik, jadi akun lama tanpa NIM tidak saling bentrok.
+            entity.HasIndex(u => u.Nim).IsUnique();
+            entity.Property(u => u.Nim).HasMaxLength(BatasMasukan.Nim);
+            entity.Property(u => u.FotoKtm).HasMaxLength(BatasMasukan.NamaBerkas);
+            entity.Property(u => u.AlasanPenolakan).HasMaxLength(BatasMasukan.Deskripsi);
+
+            // Antrean admin selalu bertanya "yang masih menunggu, urut waktu pengajuan".
+            entity.HasIndex(u => new { u.StatusVerifikasi, u.VerifikasiDiajukanPada });
+
             entity.Property(u => u.SuspendedReason).HasMaxLength(BatasMasukan.Deskripsi);
 
             entity.Property(u => u.Name).HasMaxLength(BatasMasukan.Nama);

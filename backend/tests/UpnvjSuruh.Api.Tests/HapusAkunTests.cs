@@ -31,7 +31,7 @@ public class HapusAkunTests(DatabaseApiFactory pabrik) : IClassFixture<DatabaseA
             Name = "Uji " + Guid.NewGuid().ToString("N")[..6],
             Phone = NomorBaru(),
             Address = denganData ? "Jl. Contoh No. 1, Pondok Labu" : null,
-            PasswordHash = denganData ? "sidik-uji" : null,
+            PasswordHash = UjiAkun.Hash(),
             Roles = [.. peran ?? [UserRole.Klien]],
         };
 
@@ -64,17 +64,11 @@ public class HapusAkunTests(DatabaseApiFactory pabrik) : IClassFixture<DatabaseA
     private async Task<User> BacaUserAsync(Guid id) =>
         await DenganDbAsync(db => db.Users.AsNoTracking().SingleAsync(u => u.Id == id));
 
-    /// <summary>Meminta kode lewat endpoint publik yang sama dengan alur masuk, lalu menghapus.</summary>
-    private async Task<HttpResponseMessage> HapusAsync(string noHp, string? kode = null)
+    /// <summary>Menghapus lewat endpoint publik dengan identitas dan password.</summary>
+    private async Task<HttpResponseMessage> HapusAsync(string identitas, string password = UjiAkun.PasswordUji)
     {
         var tamu = pabrik.CreateClient();
-        if (kode is null)
-        {
-            (await tamu.PostAsJsonAsync("/api/auth/minta-kode", new { NoHp = noHp })).EnsureSuccessStatusCode();
-            kode = pabrik.Otp.KodeUntuk(noHp)!;
-        }
-
-        return await tamu.PostAsJsonAsync("/api/akun/hapus", new { NoHp = noHp, Kode = kode });
+        return await tamu.PostAsJsonAsync("/api/akun/hapus", new { Identitas = identitas, Password = password });
     }
 
     private Task<Order> BuatOrderAsync(Guid klienId, OrderStatus status) =>
@@ -153,9 +147,7 @@ public class HapusAkunTests(DatabaseApiFactory pabrik) : IClassFixture<DatabaseA
         // Nomornya bebas lagi: orang yang sama bisa mendaftar baru, dan itu akun yang berbeda.
         // Akun lama tidak ikut hidup kembali, karena nomornya sudah diganti nomor pengganti.
         var tamu = pabrik.CreateClient();
-        (await tamu.PostAsJsonAsync(
-            "/api/auth/daftar",
-            new { Nama = "Pendaftar Baru", NoHp = akun.Phone, Password = "sandiAman123" }))
+        (await UjiAkun.DaftarAsync(tamu, UjiAkun.NimBaru(), akun.Phone, "Pendaftar Baru"))
             .EnsureSuccessStatusCode();
 
         var baru = await DenganDbAsync(db => db.Users.AsNoTracking().SingleAsync(u => u.Phone == akun.Phone));
@@ -263,33 +255,27 @@ public class HapusAkunTests(DatabaseApiFactory pabrik) : IClassFixture<DatabaseA
     // --- Penolakan ---
 
     [Fact]
-    public async Task KodeSalahDitolakDanAkunTidakBerubah()
+    public async Task PasswordSalahDitolakDanAkunTidakBerubah()
     {
         var (_, akun) = await AkunAsync();
-        var tamu = pabrik.CreateClient();
-        (await tamu.PostAsJsonAsync("/api/auth/minta-kode", new { NoHp = akun.Phone })).EnsureSuccessStatusCode();
-        var benar = pabrik.Otp.KodeUntuk(akun.Phone)!;
-        var salah = benar == "000000" ? "111111" : "000000";
 
-        var jawaban = await HapusAsync(akun.Phone, salah);
+        var jawaban = await HapusAsync(akun.Phone, "bukanPassword1");
 
         Assert.Equal(HttpStatusCode.Unauthorized, jawaban.StatusCode);
         Assert.False((await BacaUserAsync(akun.Id)).Dihapus);
     }
 
     /// <summary>
-    /// Aplikasi mengeluarkan penggunanya pada setiap 401 yang membawa token. Kode yang salah
-    /// ketik dari pemanggil bertoken harus 400, bukan 401, dan sesinya tetap berlaku.
+    /// Aplikasi mengeluarkan penggunanya pada setiap 401 yang membawa token. Password yang
+    /// salah ketik dari pemanggil bertoken harus 400, bukan 401, dan sesinya tetap berlaku.
     /// </summary>
     [Fact]
-    public async Task KodeSalahDariPemanggilBertokenDijawab400BukanTidakBerwenang()
+    public async Task PasswordSalahDariPemanggilBertokenDijawab400BukanTidakBerwenang()
     {
         var (klien, akun) = await AkunAsync();
-        (await klien.PostAsJsonAsync("/api/auth/minta-kode", new { NoHp = akun.Phone })).EnsureSuccessStatusCode();
-        var benar = pabrik.Otp.KodeUntuk(akun.Phone)!;
-        var salah = benar == "000000" ? "111111" : "000000";
 
-        var jawaban = await klien.PostAsJsonAsync("/api/akun/hapus", new { NoHp = akun.Phone, Kode = salah });
+        var jawaban = await klien.PostAsJsonAsync(
+            "/api/akun/hapus", new { Identitas = akun.Phone, Password = "bukanPassword1" });
 
         Assert.Equal(HttpStatusCode.BadRequest, jawaban.StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await klien.GetAsync("/api/auth/saya")).StatusCode);
@@ -297,11 +283,35 @@ public class HapusAkunTests(DatabaseApiFactory pabrik) : IClassFixture<DatabaseA
     }
 
     [Fact]
-    public async Task NomorYangTidakTerdaftarDijawabSamaDenganKodeSalah()
+    public async Task NomorYangTidakTerdaftarDijawabSamaDenganPasswordSalah()
     {
-        var jawaban = await HapusAsync(NomorBaru(), "123456");
+        var jawaban = await HapusAsync(UjiAkun.NomorBaru());
 
         Assert.Equal(HttpStatusCode.Unauthorized, jawaban.StatusCode);
+    }
+
+    [Fact]
+    public async Task MahasiswaBisaMenghapusDenganNimDanNimSertaFotoKtmIkutHilang()
+    {
+        var nim = UjiAkun.NimBaru();
+        (await UjiAkun.DaftarAsync(pabrik.CreateClient(), nim, UjiAkun.NomorBaru())).EnsureSuccessStatusCode();
+        var sebelum = await DenganDbAsync(async db =>
+        {
+            var user = await db.Users.SingleAsync(u => u.Nim == nim);
+            user.StatusVerifikasi = StatusVerifikasi.Disetujui;
+            await db.SaveChangesAsync();
+            return user;
+        });
+        var jalurFoto = Path.Combine(pabrik.FolderMedia, "ktm", sebelum.FotoKtm!);
+        Assert.True(File.Exists(jalurFoto));
+
+        (await HapusAsync(nim)).EnsureSuccessStatusCode();
+
+        var sesudah = await BacaUserAsync(sebelum.Id);
+        Assert.True(sesudah.Dihapus);
+        Assert.Null(sesudah.Nim);
+        Assert.Null(sesudah.FotoKtm);
+        Assert.False(File.Exists(jalurFoto));
     }
 
     [Fact]
@@ -431,23 +441,5 @@ public class HapusAkunTests(DatabaseApiFactory pabrik) : IClassFixture<DatabaseA
         var jawaban = await HapusAsync(akun.Phone);
 
         Assert.Equal(HttpStatusCode.Conflict, jawaban.StatusCode);
-    }
-
-    /// <summary>
-    /// Kode terpakai walaupun penghapusannya ditolak, supaya jawaban "belum bisa" tidak
-    /// bisa dipakai ulang untuk mengintip penghalang akun orang lain dengan satu kode curian.
-    /// </summary>
-    [Fact]
-    public async Task KodeTidakBisaDipakaiUlangSesudahPenghapusanDitolak()
-    {
-        var (_, akun) = await AkunAsync();
-        await BuatOrderAsync(akun.Id, OrderStatus.MencariRunner);
-
-        var tamu = pabrik.CreateClient();
-        (await tamu.PostAsJsonAsync("/api/auth/minta-kode", new { NoHp = akun.Phone })).EnsureSuccessStatusCode();
-        var kode = pabrik.Otp.KodeUntuk(akun.Phone)!;
-
-        Assert.Equal(HttpStatusCode.Conflict, (await HapusAsync(akun.Phone, kode)).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await HapusAsync(akun.Phone, kode)).StatusCode);
     }
 }

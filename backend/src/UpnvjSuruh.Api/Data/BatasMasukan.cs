@@ -21,6 +21,12 @@ public static class BatasMasukan
     public const int Url = 500;
     public const int KodeOrder = 20;
 
+    /// <summary>NIM UPNVJ selalu 10 angka (dua angka tahun angkatan di depan).</summary>
+    public const int Nim = 10;
+
+    /// <summary>Nama berkas foto KTM buatan server: guid + ekstensi.</summary>
+    public const int NamaBerkas = 64;
+
     /// <summary>
     /// Sidik password. <see cref="Microsoft.AspNetCore.Identity.PasswordHasher{TUser}"/>
     /// bawaan ASP.NET Core menghasilkan sekitar 84 karakter base64 untuk formatnya sekarang,

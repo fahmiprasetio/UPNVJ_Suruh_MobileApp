@@ -18,14 +18,13 @@ namespace UpnvjSuruh.Api.Publik;
 /// adalah tiga tempat yang akhirnya saling bertentangan. Kalau salah satunya diubah, ubah
 /// ketiganya.
 ///
-/// Tidak ada klaim tentang penyedia yang belum aktif. Penyedia pengirim kode OTP sengaja
-/// tidak disebut namanya, dan lama penyimpanan catatan transaksi sengaja tidak disebut
-/// angkanya: yang pertama belum diputuskan mitra, yang kedua belum ditegakkan apa pun di kode.
+/// Tidak ada klaim tentang hal yang belum ditegakkan. Lama penyimpanan catatan transaksi
+/// sengaja tidak disebut angkanya, karena belum ditegakkan apa pun di kode.
 /// </remarks>
 public static class HalamanPublik
 {
     /// <summary>Tanggal terakhir isi halaman ini diubah. Ikut diubah bersama isinya.</summary>
-    public const string DiperbaruiPada = "20 Oktober 2026";
+    public const string DiperbaruiPada = "3 Desember 2026";
 
     public static string Privasi(string? kontak) => Bungkus(
         "Kebijakan Privasi",
@@ -40,8 +39,12 @@ public static class HalamanPublik
 
         <h2>1. Data yang kami kumpulkan</h2>
         <ul>
-          <li><b>Akun:</b> nama, nomor HP, alamat bawaan (opsional), dan password (opsional; yang
+          <li><b>Akun:</b> nama, NIM, nomor HP, alamat bawaan (opsional), dan password (yang
           disimpan hanya sidik hash-nya, bukan passwordnya).</li>
+          <li><b>Verifikasi mahasiswa:</b> foto KTM yang kamu unggah saat mendaftar. Foto ini
+          dibaca otomatis oleh server (OCR) untuk memastikan itu KTM UPNVJ dengan NIM yang sama,
+          lalu diperiksa admin. Foto disimpan di server kami, hanya bisa dilihat admin, dan
+          metadata EXIF-nya dibuang.</li>
           <li><b>Pesanan:</b> jenis layanan, deskripsi pekerjaan, alamat jemput dan tujuan, jarak,
           dan jadwal, beserta harga dan statusnya.</li>
           <li><b>Percakapan:</b> pesan teks yang kamu kirim di chat pesanan.</li>
@@ -60,7 +63,7 @@ public static class HalamanPublik
         kerusakan aplikasi.</p>
 
         <h2>2. Untuk apa data dipakai</h2>
-        <p>Untuk memverifikasi akunmu lewat kode OTP, memproses dan menyiarkan pesanan, menerima
+        <p>Untuk memverifikasi bahwa kamu mahasiswa UPNVJ lewat KTM, memproses dan menyiarkan pesanan, menerima
         pembayaran, mempertemukan klien dengan runner, mengirim notifikasi tentang pesananmu,
         membantu bila ada kendala, serta mencegah penyalahgunaan. Kami tidak menjual data pribadi
         dan tidak memakainya untuk iklan.</p>
@@ -78,22 +81,23 @@ public static class HalamanPublik
           <li><b>OpenStreetMap (pencarian alamat, rute, dan tampilan peta):</b> teks pencarian
           alamat, koordinat titik yang kamu pilih, dan alamat IP perangkatmu, untuk menampilkan
           peta, menemukan alamat, dan menghitung jarak.</li>
-          <li><b>Penyedia layanan pesan pengirim kode OTP:</b> nomor HP tujuan dan isi kode.</li>
-          <li><b>Admin UPNVJ Suruh:</b> memantau pesanan, pembayaran, dan membantu kendala.</li>
+          <li><b>Admin UPNVJ Suruh:</b> memverifikasi foto KTM pendaftar, memantau pesanan,
+          pembayaran, dan membantu kendala.</li>
         </ul>
 
         <h2>4. Keamanan</h2>
         <p>Data dikirim lewat sambungan terenkripsi (HTTPS). Password disimpan sebagai hash,
         tidak dapat dibaca siapa pun, termasuk tim kami. Token sesi disimpan di penyimpanan aman
         perangkat. Foto bukti diproses di server untuk membuang metadata EXIF, termasuk titik GPS
-        kamera, sebelum disimpan. Permintaan kode OTP dan perubahan data penting dibatasi lajunya
+        kamera, sebelum disimpan. Percobaan masuk dan perubahan data penting dibatasi lajunya
         untuk mencegah penyalahgunaan.</p>
 
         <h2 id="hapus">5. Menghapus akun dan data</h2>
         <p>Kamu bisa menghapus akunmu sendiri kapan saja: di aplikasi lewat menu Pengaturan, atau
         lewat halaman <a href="/hapus-akun">/hapus-akun</a> tanpa perlu memasang aplikasi. Kami
-        meminta kode OTP ke nomor HP-mu untuk memastikan itu benar kamu.</p>
-        <p><b>Yang dihapus:</b> nama, nomor HP, alamat bawaan, dan password; perangkat notifikasi;
+        meminta NIM (atau nomor HP) dan password-mu untuk memastikan itu benar kamu.</p>
+        <p><b>Yang dihapus:</b> nama, NIM, nomor HP, alamat bawaan, password, dan foto KTM;
+        perangkat notifikasi;
         isi pesan yang kamu kirim di percakapan pesanan; catatan pada penawaran runner; serta
         deskripsi, alamat jemput dan tujuan, dan catatan serah terima pada pesanan yang kamu buat
         sebagai klien. Akses ke akunmu langsung ditutup, termasuk sesi yang sedang berjalan.</p>
@@ -109,7 +113,7 @@ public static class HalamanPublik
         lalu coba lagi. Akun admin dan akun yang sedang ditangguhkan dihapus lewat admin.</p>
 
         <h2>6. Hakmu</h2>
-        <p>Kamu dapat memperbarui nama, alamat bawaan, nomor HP (dengan verifikasi kode OTP), dan
+        <p>Kamu dapat memperbarui nama, alamat bawaan, nomor HP (dengan konfirmasi password), dan
         password kapan saja lewat menu Profil dan Pengaturan, serta menghapus akunmu seperti di
         atas.</p>
 
@@ -154,8 +158,9 @@ public static class HalamanPublik
         dikembalikan melalui penyedia pembayaran sesuai ketentuannya.</p>
 
         <h2>6. Akun</h2>
-        <p>Satu nomor HP untuk satu akun. Akun dapat ditangguhkan bila ada penyalahgunaan, dan
-        pemiliknya dapat menghapus akunnya sendiri sesuai
+        <p>Satu NIM dan satu nomor HP untuk satu akun. Akun mahasiswa baru aktif setelah foto
+        KTM-nya diverifikasi admin, paling lambat 1x24 jam. Akun dapat ditangguhkan bila ada
+        penyalahgunaan, dan pemiliknya dapat menghapus akunnya sendiri sesuai
         <a href="/kebijakan-privasi">Kebijakan Privasi</a>.</p>
 
         <h2>7. Kontak</h2>
@@ -175,19 +180,15 @@ public static class HalamanPublik
           selesai, atau (bagi runner) pekerjaan aktif dan bayaran yang belum dicairkan.
         </div>
 
-        <form id="langkah1" autocomplete="off">
-          <label for="noHp">Nomor HP akunmu</label>
-          <input id="noHp" name="noHp" inputmode="numeric" maxlength="20" placeholder="08xxxxxxxxxx" required>
+        <form id="formHapus" autocomplete="off">
+          <label for="identitas">NIM (atau nomor HP untuk akun tanpa NIM)</label>
+          <input id="identitas" name="identitas" inputmode="numeric" maxlength="20" required>
+          <label for="password">Password akunmu</label>
+          <input id="password" name="password" type="password" maxlength="100" required>
           <label class="baris">
             <input id="paham" type="checkbox" required>
             <span>Saya paham akun dan data saya akan dihapus permanen.</span>
           </label>
-          <button type="submit">Kirim kode ke nomor ini</button>
-        </form>
-
-        <form id="langkah2" autocomplete="off" hidden>
-          <label for="kode">Kode 6 angka yang dikirim ke nomormu</label>
-          <input id="kode" name="kode" inputmode="numeric" maxlength="6" pattern="\d{6}" required>
           <button type="submit" class="bahaya">Hapus akun saya</button>
         </form>
 
@@ -218,39 +219,22 @@ public static class HalamanPublik
             return j && j.detail ? j.detail : cadangan;
           }
 
-          el('langkah1').addEventListener('submit', function (e) {
-            e.preventDefault();
-            tampil('Mengirim kode...', false);
-            kirim('/api/auth/minta-kode', { noHp: el('noHp').value.trim() }).then(function (h) {
-              if (h.status === 202) {
-                tampil('Kalau nomor itu terdaftar, kode sudah dikirim. Masukkan kodenya di bawah.', false);
-                el('langkah2').hidden = false;
-                el('kode').focus();
-              } else if (h.status === 429) {
-                tampil(detail(h.badan, 'Terlalu sering meminta kode. Tunggu sebentar.'), true);
-              } else if (h.status === 400) {
-                tampil('Nomor HP tidak valid. Gunakan format 08xxxxxxxxxx.', true);
-              } else {
-                tampil('Gagal mengirim kode. Coba lagi sebentar lagi.', true);
-              }
-            }).catch(function () { tampil('Tidak bisa menghubungi server. Periksa sambunganmu.', true); });
-          });
-
-          el('langkah2').addEventListener('submit', function (e) {
+          el('formHapus').addEventListener('submit', function (e) {
             e.preventDefault();
             tampil('Memproses...', false);
-            kirim('/api/akun/hapus', { noHp: el('noHp').value.trim(), kode: el('kode').value.trim() })
-              .then(function (h) {
+            kirim('/api/akun/hapus', {
+              identitas: el('identitas').value.trim(),
+              password: el('password').value
+            }).then(function (h) {
                 if (h.status === 204) {
-                  el('langkah1').hidden = true;
-                  el('langkah2').hidden = true;
+                  el('formHapus').hidden = true;
                   tampil('Akunmu sudah dihapus. Terima kasih sudah memakai UPNVJ Suruh.', false);
                 } else if (h.status === 409) {
                   tampil(detail(h.badan, 'Akun belum bisa dihapus saat ini.'), true);
                 } else if (h.status === 401) {
-                  tampil('Nomor atau kode tidak cocok. Minta kode baru lalu coba lagi.', true);
+                  tampil('NIM/nomor HP atau password salah.', true);
                 } else if (h.status === 400) {
-                  tampil('Kode harus 6 angka.', true);
+                  tampil('Isi NIM/nomor HP dan password dengan benar.', true);
                 } else if (h.status === 429) {
                   tampil(detail(h.badan, 'Terlalu banyak percobaan. Tunggu sebentar.'), true);
                 } else {

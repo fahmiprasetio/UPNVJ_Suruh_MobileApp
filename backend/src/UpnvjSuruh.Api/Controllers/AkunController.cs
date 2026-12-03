@@ -7,6 +7,7 @@ using UpnvjSuruh.Api.Auth;
 using UpnvjSuruh.Api.Contracts;
 using UpnvjSuruh.Api.Data;
 using UpnvjSuruh.Api.Domain;
+using UpnvjSuruh.Api.Media;
 
 namespace UpnvjSuruh.Api.Controllers;
 
@@ -28,7 +29,7 @@ namespace UpnvjSuruh.Api.Controllers;
 /// kode tidak bisa berbeda diam-diam.
 ///
 ///   DIHAPUS:
-///     - nama, nomor HP, alamat bawaan, dan sidik password akun;
+///     - nama, NIM, nomor HP, alamat bawaan, sidik password, dan foto KTM akun;
 ///     - seluruh perangkat notifikasi (token Firebase) akun;
 ///     - tanda "sudah dibaca" pada percakapan;
 ///     - resi idempotensi akun (jawaban tersimpannya memuat isi order);
@@ -50,7 +51,9 @@ namespace UpnvjSuruh.Api.Controllers;
 [Route("api/akun")]
 public class AkunController(
     AppDbContext db,
-    PenyimpanOtpMemori penyimpanOtp,
+    PemeriksaPassword pemeriksaPassword,
+    PembatasMasuk pembatasMasuk,
+    PenyimpanKtm penyimpanKtm,
     ILogger<AkunController> log) : ControllerBase
 {
     /// <summary>Nama pengganti pada akun yang sudah dihapus.</summary>
@@ -67,9 +70,8 @@ public class AkunController(
     /// Memeriksa apakah akun yang sedang masuk boleh dihapus sekarang, dan kalau belum, kenapa.
     /// </summary>
     /// <remarks>
-    /// Dipanggil aplikasi sebelum meminta kode, supaya orang yang akunnya masih punya order
-    /// aktif tahu itu SEBELUM menunggu SMS, bukan sesudahnya. Hanya membaca; tidak ada yang
-    /// berubah.
+    /// Dipanggil aplikasi sebelum meminta password, supaya orang yang akunnya masih punya
+    /// order aktif tahu itu lebih dulu. Hanya membaca; tidak ada yang berubah.
     /// </remarks>
     [Authorize]
     [HttpGet("penghapusan")]
@@ -85,19 +87,12 @@ public class AkunController(
     }
 
     /// <summary>
-    /// Menghapus akun, dibuktikan lewat kode OTP yang dikirim ke nomor akunnya.
+    /// Menghapus akun, dibuktikan dengan NIM/nomor HP dan password akunnya.
     /// </summary>
     /// <remarks>
-    /// Kodenya diminta lewat <c>/api/auth/minta-kode</c> yang sudah ada, bukan endpoint baru:
-    /// nomornya sudah pasti nomor yang akan dihapus, dan yang menjaga banjir SMS tetap satu
-    /// pembatas yang sama. Kode yang salah dan nomor yang tidak terdaftar dijawab sama persis
-    /// dengan <c>AuthController.Masuk</c>, supaya endpoint tanpa token ini tidak bisa dipakai
-    /// memeriksa siapa saja yang punya akun.
-    ///
-    /// Kodenya terpakai bahkan bila penghapusan ditolak karena masih ada penghalang. Itu
-    /// disengaja: kode yang bisa dipakai ulang sesudah menerima jawaban "belum bisa" memberi
-    /// penebak banyak kesempatan melihat isi penghalang akun orang lain. Pemilik yang sah
-    /// cukup meminta kode baru setelah penghalangnya beres.
+    /// Identitas yang tidak terdaftar dan password yang salah dijawab sama persis dengan
+    /// <c>AuthController.Masuk</c>, dan ikut dihitung <see cref="PembatasMasuk"/> yang sama,
+    /// supaya endpoint tanpa token ini tidak jadi jalan kedua menebak password.
     /// </remarks>
     [EnableRateLimiting(BatasLaju.KebijakanTamu)]
     [HttpPost("hapus")]
@@ -107,9 +102,18 @@ public class AkunController(
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Hapus(HapusAkunRequest permintaan, CancellationToken batal)
     {
-        var noHp = permintaan.NoHp.Trim();
+        var identitas = permintaan.Identitas.Trim();
 
-        if (!penyimpanOtp.Pakai(noHp, permintaan.Kode)) return KodeTidakCocok();
+        var izin = pembatasMasuk.Periksa(identitas);
+        if (!izin.Boleh)
+        {
+            return StatusCode(StatusCodes.Status429TooManyRequests, new ProblemDetails
+            {
+                Title = "Terlalu sering salah password",
+                Detail = "Terlalu sering salah password. Tunggu beberapa menit sebelum mencoba lagi.",
+                Status = StatusCodes.Status429TooManyRequests,
+            });
+        }
 
         try
         {
@@ -119,8 +123,16 @@ public class AkunController(
             await using var transaksi = await db.Database.BeginTransactionAsync(
                 IsolationLevel.Serializable, batal);
 
-            var user = await db.Users.SingleOrDefaultAsync(u => u.Phone == noHp, batal);
-            if (user is null) return KodeTidakCocok();
+            var user = await PemeriksaPassword.MenurutIdentitas(db.Users, identitas)
+                .SingleOrDefaultAsync(batal);
+            if (!pemeriksaPassword.Cocok(user, permintaan.Password))
+            {
+                pembatasMasuk.CatatGagal(identitas);
+                return PasswordTidakCocok();
+            }
+
+            pembatasMasuk.Bersihkan(identitas);
+            var fotoKtm = user!.FotoKtm;
 
             var penghalang = await CariPenghalangAsync(user, batal);
             if (penghalang.Count > 0)
@@ -138,6 +150,9 @@ public class AkunController(
             await AnonimkanAsync(user, batal);
             await transaksi.CommitAsync(batal);
 
+            // Foto KTM memuat identitas lengkap; dibuang setelah penganoniman tersimpan.
+            penyimpanKtm.Hapus(fotoKtm);
+
             // Hanya id, tidak ada nama atau nomor: log juga data, dan yang dihapus di sini
             // justru data itu.
             log.LogInformation("Akun {UserId} dihapus oleh pemiliknya.", user.Id);
@@ -148,42 +163,36 @@ public class AkunController(
             return Conflict(new ProblemDetails
             {
                 Title = "Akunmu sedang berubah",
-                Detail = "Ada perubahan lain pada akunmu saat penghapusan diproses. Minta kode baru lalu coba lagi.",
+                Detail = "Ada perubahan lain pada akunmu saat penghapusan diproses. Coba lagi.",
                 Status = StatusCodes.Status409Conflict,
             });
         }
     }
 
     /// <summary>
-    /// Jawaban untuk kode yang salah atau nomor yang tidak terdaftar.
+    /// Jawaban untuk password yang salah atau identitas yang tidak terdaftar.
     /// </summary>
     /// <remarks>
-    /// Dua bentuk, tergantung siapa yang bertanya. Tamu tanpa token (halaman publik) dijawab 401
-    /// yang sama untuk semua sebab, persis seperti <c>AuthController.Masuk</c>, supaya
-    /// endpoint ini tidak jadi alat memeriksa siapa saja yang punya akun.
-    ///
-    /// Pemanggil yang membawa token sah dijawab 400, bukan 401. Aplikasi memperlakukan setiap
-    /// 401 pada permintaan yang membawa token sebagai "sesi ditolak server" dan mengeluarkan
-    /// penggunanya (lihat <c>KlienApi</c>), jadi 401 di sini berarti satu salah ketik kode
-    /// melempar orang keluar dari akunnya. Pemanggil bertoken sudah bukan penebak anonim, jadi
-    /// tidak ada kebocoran yang perlu dijaga dengan menyamarkannya; 400 inilah yang juga dipakai
-    /// <c>AuthController.AturPassword</c> untuk kode yang salah.
+    /// Tamu tanpa token (halaman publik) dijawab 401 yang sama untuk semua sebab, persis
+    /// seperti <c>AuthController.Masuk</c>. Pemanggil yang membawa token sah dijawab 400,
+    /// karena aplikasi memperlakukan setiap 401 pada permintaan bertoken sebagai sesi yang
+    /// ditolak dan mengeluarkan penggunanya; satu salah ketik tidak boleh berakibat begitu.
     /// </remarks>
-    private ObjectResult KodeTidakCocok()
+    private ObjectResult PasswordTidakCocok()
     {
         if (User.Identity?.IsAuthenticated == true)
         {
             return StatusCode(StatusCodes.Status400BadRequest, new ProblemDetails
             {
-                Title = "Kode salah atau sudah kedaluwarsa",
-                Detail = "Minta kode baru lalu coba lagi.",
+                Title = "Password salah",
+                Detail = "Password salah. Periksa lagi password-mu lalu coba lagi.",
                 Status = StatusCodes.Status400BadRequest,
             });
         }
 
         return StatusCode(StatusCodes.Status401Unauthorized, new ProblemDetails
         {
-            Title = "Nomor atau kode tidak cocok",
+            Title = "NIM/nomor HP atau password salah",
             Status = StatusCodes.Status401Unauthorized,
         });
     }
@@ -336,6 +345,9 @@ public class AkunController(
         user.Phone = AwalanNomorPengganti + Guid.NewGuid().ToString("N")[..12];
         user.Address = null;
         user.PasswordHash = null;
+        user.Nim = null;
+        user.FotoKtm = null;
+        user.AlasanPenolakan = null;
 
         // Kembali jadi klien saja: akun runner yang dihapus tidak boleh lagi muncul sebagai
         // penerima siaran order (kueri siaran memilih pengguna berperan runner).

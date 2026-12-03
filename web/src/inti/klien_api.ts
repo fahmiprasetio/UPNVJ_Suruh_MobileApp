@@ -124,6 +124,47 @@ export class KlienApi {
 
     return isi as T;
   }
+
+  /**
+   * Mengambil berkas (misal foto KTM) yang dilindungi token, sebagai Blob. Aturan token
+   * dan batas waktunya sama dengan [minta].
+   */
+  async mintaBerkas(jalur: string, opsi: OpsiBerkas = {}): Promise<Blob> {
+    const kendali = new AbortController();
+    const pewaktu = setTimeout(() => kendali.abort(), batasWaktuMilidetik);
+    const batalkan = () => kendali.abort();
+    opsi.sinyal?.addEventListener('abort', batalkan);
+
+    const kepala: Record<string, string> = {};
+    const token = this.bacaToken();
+    if (token) kepala.Authorization = `Bearer ${token}`;
+
+    let jawaban: Response;
+    try {
+      jawaban = await this.fetchImpl(this.alamat + jalur, {
+        method: 'GET',
+        headers: kepala,
+        signal: kendali.signal,
+      });
+    } catch {
+      throw new GalatJaringan();
+    } finally {
+      clearTimeout(pewaktu);
+      opsi.sinyal?.removeEventListener('abort', batalkan);
+    }
+
+    if (!jawaban.ok) {
+      if (jawaban.status === 401 && token) this.saatSesiDitolak();
+      throw galatDari(jawaban.status, await badanJson(jawaban));
+    }
+
+    return jawaban.blob();
+  }
+}
+
+/** Tambahan untuk berkas: tidak diurai sebagai JSON. */
+export interface OpsiBerkas {
+  sinyal?: AbortSignal;
 }
 
 function kueriDari(kueri: OpsiPermintaan['kueri']): string {

@@ -14,7 +14,7 @@ class SyaratKetentuanScreen extends StatelessWidget {
   const SyaratKetentuanScreen({super.key});
 
   /// Ikut diubah bersama isi di bawah dan di halaman publik.
-  static const String diperbaruiPada = '20 Oktober 2026';
+  static const String diperbaruiPada = '3 Desember 2026';
 
   /// Judul pasal, urutannya sama dengan `<h2>` di halaman publik. Dipakai tes.
   static List<String> get judulPasal => [for (final p in _pasal) p.$1];
@@ -56,8 +56,10 @@ class SyaratKetentuanScreen extends StatelessWidget {
     ),
     (
       '6. Akun',
-      'Satu nomor HP untuk satu akun. Akun dapat ditangguhkan bila ada penyalahgunaan, dan '
-          'pemiliknya dapat menghapus akunnya sendiri sesuai Kebijakan Privasi.',
+      'Satu NIM dan satu nomor HP untuk satu akun. Akun mahasiswa baru aktif setelah foto '
+          'KTM-nya diverifikasi admin, paling lambat 1x24 jam. Akun dapat ditangguhkan bila '
+          'ada penyalahgunaan, dan pemiliknya dapat menghapus akunnya sendiri sesuai '
+          'Kebijakan Privasi.',
     ),
     (
       '7. Kontak',

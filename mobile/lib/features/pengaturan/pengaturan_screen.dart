@@ -128,8 +128,8 @@ class PengaturanScreen extends ConsumerWidget {
                   warnaIkon: const Color(0xFFD97706),
                   judul: 'Password',
                   subjudul: user.punyaPassword
-                      ? 'Wajib bersama OTP setiap kali masuk'
-                      : 'Atur sekarang agar login berikutnya memakai dua langkah',
+                      ? 'Dipakai bersama NIM/nomor HP setiap kali masuk'
+                      : 'Atur sekarang supaya bisa masuk lagi',
                   onTap: () => _aturPassword(context, ref, user),
                 ),
               ],
@@ -356,7 +356,7 @@ class PengaturanScreen extends ConsumerWidget {
   Future<void> _hapusAkun(BuildContext context, AppUser user) async {
     await showDialog<bool>(
       context: context,
-      builder: (context) => HapusAkunDialog(noHp: user.noHp),
+      builder: (context) => const HapusAkunDialog(),
     );
   }
 
@@ -367,10 +367,8 @@ class PengaturanScreen extends ConsumerWidget {
   ) async {
     await showDialog<AppUser>(
       context: context,
-      builder: (context) => AturPasswordDialog(
-        noHp: user.noHp,
-        sudahPunyaPassword: user.punyaPassword,
-      ),
+      builder: (context) =>
+          AturPasswordDialog(sudahPunyaPassword: user.punyaPassword),
     );
   }
 

@@ -16,7 +16,7 @@ use rather than by a separate build, and one account may hold both.
 - **Admin dashboard:** React, TypeScript, Vite, Vitest
 - **API:** ASP.NET Core on .NET 10, Entity Framework Core, SignalR
 - **Database:** PostgreSQL
-- **Auth:** JWT bearer tokens, one time codes over phone number
+- **Auth:** JWT bearer tokens, NIM (or phone number) + password, new students verified by KTM photo (Tesseract OCR + admin approval)
 - **Payments:** QRIS through a payment gateway, confirmed by webhook
 - **Push notifications:** Firebase Cloud Messaging
 - **Maps:** OpenStreetMap tiles via `flutter_map`, geocoding via Nominatim, driving
@@ -163,29 +163,59 @@ A production server that runs with the logging sender looks entirely healthy whi
 sending a single notification, which is exactly the silent failure the feature exists to
 prevent.
 
-#### Twilio WhatsApp Sandbox (OTP Verification)
+#### Student registration (NIM + KTM photo)
 
-For two-step login verification via WhatsApp OTP in demo and development environments,
-the API supports Twilio WhatsApp Sandbox. Configure the four keys via `dotnet user-secrets`
-using placeholders rather than real credentials in source code or commits:
+There are no one-time codes anywhere. Students register in the app with their name, NIM,
+phone number (contact only, never verified), a password, and a photo of their student ID
+card (KTM). The server checks the photo before accepting it: it must read as an UPNVJ KTM
+and carry the same NIM that was typed. A photo that fails is rejected on the spot (422)
+with the reason. One that passes is stored privately (Exif stripped, outside the public
+media folder) and the account waits in the admin queue at **Verifikasi KTM** on the
+dashboard, where an admin approves or rejects it within 1x24 hours. Only after approval can
+the student sign in, with NIM + password. Admin accounts and older accounts without a NIM
+sign in with their phone number + password. Becoming a runner still goes through the
+interview and the role page.
 
-```bash
-cd backend/src/UpnvjSuruh.Api
-dotnet user-secrets set "Whatsapp:Twilio:AccountSid" "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-dotnet user-secrets set "Whatsapp:Twilio:AuthToken" "<your_twilio_auth_token>"
-dotnet user-secrets set "Whatsapp:Twilio:NomorPengirim" "whatsapp:+14155238886"
-dotnet user-secrets set "Whatsapp:Twilio:SandboxContentSid" "HXxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+The photo check uses the Tesseract OCR command line tool, installed once on the machine
+that runs the API:
+
+```
+winget install UB-Mannheim.TesseractOCR
+```
+
+The server finds it on `PATH` or in the default install folder. Elsewhere, point to it:
+
+```
+dotnet user-secrets set "Ktm:Tesseract:Jalur" "D:/Tools/Tesseract-OCR/tesseract.exe"
 ```
 
 > [!NOTE]
-> If any of the four Twilio keys is set, all four must be provided or startup will fail fast.
-> When unset, the backend falls back to logging OTP codes in development logs.
-> Live message dispatch can only be verified once the developer supplies valid Twilio secrets locally.
+> Without Tesseract the API still starts, but registration answers 503 ("Pemeriksaan KTM
+> sedang tidak tersedia") instead of accepting unchecked photos. Sign in for existing
+> accounts is unaffected. KTM photos are kept under `backend/src/UpnvjSuruh.Api/berkas/ktm`
+> by default (git-ignored); `Media:FolderKtm` moves them. The tests replace the OCR step
+> with a stand-in, so CI does not need Tesseract.
 
-**Twilio Sandbox demo checklist:**
-1. Each demo recipient phone number must join the Twilio WhatsApp Sandbox (send `join <code-sandbox>` to `+1 415 523 8886` or scan the Twilio Console QR code).
-2. Twilio Sandbox membership expires every 3 days; make sure demo numbers rejoin before presentations.
-3. Set `SandboxContentSid` to the Content SID of Twilio's approved "Verification Codes" template.
+#### First admin
+
+Roles are only granted by an admin, so the first one comes from server configuration.
+Point `Admin:NomorHpAwal` at an account that already registered, by NIM or phone number,
+and restart the server: the account is approved and becomes an admin.
+
+```
+dotnet user-secrets set "Admin:NomorHpAwal" "<NIM or phone number>"
+```
+
+Staff without a KTM cannot register through the app. For them, also set a password, and the
+server creates an admin account with that phone number when it starts:
+
+```
+dotnet user-secrets set "Admin:NomorHpAwal" "08xxxxxxxxxx"
+dotnet user-secrets set "Admin:PasswordAwal" "<at least 8 characters>"
+```
+
+The same password is given to an older account that never had one (it used to sign in with
+a one time code). A password that already exists is never overwritten.
 
 #### Production host and reverse proxy
 
@@ -253,8 +283,8 @@ npm run dev
 ```
 
 The API address defaults to `http://localhost:5059` and is overridden with
-`VITE_API_BASE_URL` when the server lives somewhere else. Admins sign in with the same
-one time code flow as the app; an account simply needs the admin role.
+`VITE_API_BASE_URL` when the server lives somewhere else. Admins sign in with their phone
+number and password; an account simply needs the admin role.
 
 ### Android release
 
@@ -280,22 +310,23 @@ test that passes because the provider enforces nothing is worse than no test at 
 
 ## Status
 
-Working end to end across all three surfaces, each covered by its own suite: **547 backend
-tests** (against a real Postgres instance, not an in-memory stand-in), **454 mobile tests**,
-and **90 dashboard tests**. Every push runs all three on CI.
+Working end to end across all three surfaces, each covered by its own suite: **692 backend
+tests** (against a real Postgres instance, not an in-memory stand-in), **564 mobile tests**,
+and **97 dashboard tests**. Every push runs all three on CI.
 
-**Client and runner app.** Registration and sign in, all six catalogued services with their
+**Client and runner app.** Registration with NIM and a KTM photo (checked by OCR, then
+approved by an admin) and sign in with NIM + password, all six catalogued services with their
 own forms, Track B's multi-runner bidding from the runner's side (make an offer, withdraw
 it, negotiate in a private thread) and the client's side (compare competing offers, accept
 one, ask for a recalculation), payment, claiming broadcast jobs, releasing a job already
 taken, order chat with unread badges, completion with photo evidence, runner earnings,
-editing one's own profile, changing one's own phone number through a code sent to the new
-one, requesting cancellation of a paid order, repeating a past order in one tap, and picking
+editing one's own profile, changing one's own phone number (confirmed with the password), requesting cancellation of a paid order, repeating a past order in one tap, and picking
 a pickup and destination point on a map for ride and drop off, with the distance computed
 from a real driving route rather than a straight line. The client also sees who their
 runner is (name and phone, tappable to call) once one is assigned.
 
-**Admin dashboard.** Order monitoring with live updates, cancellation and refunds, role
+**Admin dashboard.** The KTM verification queue for new registrations (1x24 hour target,
+overdue ones flagged), order monitoring with live updates, cancellation and refunds, role
 management, account suspension and restoration with their own audit trails, tariff
 settings, runner payout reconciliation, and the audit trail of every order status change.
 
@@ -315,8 +346,8 @@ Not built yet:
 - **The WhatsApp fallback for critical status changes.** Push notifications now exist, but
   the plan's mitigation for its most critical risk has two halves, and this is the half
   that still waits on a decision: battery savers can silently kill an app's notifications,
-  and WhatsApp's system-level standing is what the fallback borrows. It needs the provider
-  to be chosen first, the same one the sign-in code is waiting on.
+  and WhatsApp's system-level standing is what the fallback borrows. It needs a messaging
+  provider to be chosen first.
 - **Proof that the notifications actually arrive.** Everything above is covered by tests,
   and no test can answer the question the risk is actually about. That takes a real handset
   with a real battery saver on it.

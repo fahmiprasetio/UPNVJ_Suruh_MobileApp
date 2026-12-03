@@ -12,7 +12,7 @@ import 'package:upnvj_suruh/data/api/sesi_token.dart';
 /// terjadi pada sesi di sisi aplikasi untuk tiap jawaban.
 ///
 /// Bentuk jawaban yang ditiru disalin dari `AkunController` di API (`PraPenghapusanResponse`
-/// dan ProblemDetails 409/400). Kalau kontraknya berubah di sana, perbarui tes ini
+/// dan ProblemDetails 409/400, permintaan `{identitas, password}`). Kalau kontraknya berubah di sana, perbarui tes ini
 /// bersamaan.
 void main() {
   const jawabanUser = {
@@ -27,7 +27,10 @@ void main() {
   /// jalur. Jalur yang tidak diatur dijawab 500, supaya permintaan yang tidak diharapkan
   /// terlihat sebagai kegagalan, bukan lolos diam-diam.
   Future<({ApiAuthRepository repo, SesiToken sesi, List<http.Request> dikirim})>
-  buat(Map<String, ({int status, Object? badan})> jawaban) async {
+  buat(
+    Map<String, ({int status, Object? badan})> jawaban, {
+    Map<String, Object?> user = jawabanUser,
+  }) async {
     final dikirim = <http.Request>[];
     final sesi = SesiToken();
 
@@ -41,7 +44,7 @@ void main() {
             jsonEncode({
               'token': 'token-uji',
               'kedaluwarsaPada': '2099-01-01T00:00:00Z',
-              'user': jawabanUser,
+              'user': user,
             }),
             200,
             headers: {'content-type': 'application/json; charset=utf-8'},
@@ -59,11 +62,7 @@ void main() {
 
     final repo = ApiAuthRepository(klien: klien, sesi: sesi);
     addTearDown(repo.dispose);
-    await repo.masuk(
-      noHp: '081234567890',
-      kode: '123456',
-      tantangan: 'tantangan-uji',
-    );
+    await repo.masuk(identitas: '081234567890', password: 'sandiUji123');
     dikirim.clear();
     return (repo: repo, sesi: sesi, dikirim: dikirim);
   }
@@ -106,21 +105,23 @@ void main() {
 
   group('hapusAkun', () {
     test(
-      'mengirim nomor akun yang sedang masuk dan kode, lalu mengakhiri sesi',
+      'mengirim NIM akun yang sedang masuk dan password, lalu mengakhiri sesi',
       () async {
-        final uji = await buat({'/api/akun/hapus': (status: 204, badan: null)});
+        final uji = await buat(
+          {'/api/akun/hapus': (status: 204, badan: null)},
+          user: {...jawabanUser, 'nim': '2210511087'},
+        );
         expect(uji.sesi.nilai, 'token-uji');
 
-        await uji.repo.hapusAkun(kode: ' 123456 ');
+        await uji.repo.hapusAkun(password: 'sandiUji123');
 
         final permintaan = uji.dikirim.single;
         expect(permintaan.method, 'POST');
         expect(permintaan.url.path, '/api/akun/hapus');
-        // Nomornya diambil dari akun yang masuk, tidak pernah diketik ulang, dan kodenya
-        // dirapikan.
+        // Identitasnya diambil dari akun yang masuk, tidak pernah diketik ulang.
         expect(jsonDecode(permintaan.body), {
-          'noHp': '081234567890',
-          'kode': '123456',
+          'identitas': '2210511087',
+          'password': 'sandiUji123',
         });
 
         // Sesinya berakhir: token dibuang dan tidak ada pengguna aktif.
@@ -129,23 +130,35 @@ void main() {
       },
     );
 
-    test('kode salah (400) tidak menyentuh sesi sama sekali', () async {
+    test('akun tanpa NIM memakai nomor HP sebagai identitas', () async {
+      final uji = await buat({'/api/akun/hapus': (status: 204, badan: null)});
+
+      await uji.repo.hapusAkun(password: 'sandiUji123');
+
+      expect(
+        (jsonDecode(uji.dikirim.single.body) as Map)['identitas'],
+        '081234567890',
+      );
+    });
+
+    test('password salah (400) tidak menyentuh sesi sama sekali', () async {
       final uji = await buat({
         '/api/akun/hapus': (
           status: 400,
           badan: {
-            'title': 'Kode salah atau sudah kedaluwarsa',
-            'detail': 'Minta kode baru lalu coba lagi.',
+            'title': 'Password salah',
+            'detail':
+                'Password salah. Periksa lagi password-mu lalu coba lagi.',
           },
         ),
       });
 
       await expectLater(
-        uji.repo.hapusAkun(kode: '000000'),
+        uji.repo.hapusAkun(password: 'keliru'),
         throwsA(isA<GalatPermintaan>()),
       );
 
-      // Salah ketik kode tidak mengeluarkan siapa pun dari akunnya.
+      // Salah ketik password tidak mengeluarkan siapa pun dari akunnya.
       expect(uji.sesi.nilai, 'token-uji');
       expect(uji.repo.userAktif, isNotNull);
     });
@@ -166,7 +179,7 @@ void main() {
         });
 
         await expectLater(
-          uji.repo.hapusAkun(kode: '123456'),
+          uji.repo.hapusAkun(password: 'sandiUji123'),
           throwsA(
             isA<GalatBentrok>().having(
               (g) => g.pesan,

@@ -1805,3 +1805,41 @@ select:focus {
   }
 }
 
+
+/* --- Verifikasi KTM --- */
+
+.verifikasi__kepala {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.verifikasi__nama {
+  font-size: 17px;
+  margin: 0 0 4px;
+}
+
+.verifikasi__rincian {
+  margin: 0 0 4px;
+  color: var(--tinta-samar);
+  font-size: 14px;
+}
+
+.verifikasi__foto {
+  display: block;
+  max-width: 100%;
+  max-height: 420px;
+  margin-top: 16px;
+  border: 1px solid var(--garis);
+  border-radius: var(--lengkung);
+  object-fit: contain;
+  background: var(--wadah);
+}
+
+.lencana--terlambat {
+  background: var(--bahaya-latar);
+  border-color: var(--bahaya);
+  color: var(--bahaya-teks);
+}
