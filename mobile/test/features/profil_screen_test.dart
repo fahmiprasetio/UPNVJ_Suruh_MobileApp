@@ -111,8 +111,8 @@ void main() {
     await tester.tap(find.text('Batal'));
     await tester.pumpAndSettle();
 
-    // Masuk kembali menuntut verifikasi password dan OTP WhatsApp, jadi salah
-    // tekan di sini berbiaya menit, bukan detik.
+    // Masuk kembali menuntut mengetik NIM dan password lagi, jadi salah tekan di
+    // sini tetap merepotkan.
     expect(authRepo.userAktif, isNotNull);
     expect(find.widgetWithText(AppBar, 'Profil'), findsOneWidget);
   });
@@ -133,7 +133,7 @@ void main() {
     // menavigasi sendiri, layar profil akan tertinggal di tumpukan belakang
     // layar masuk dan tombol kembali membawa pengguna ke profil akun yang
     // sudah tidak ada.
-    expect(find.text('Daftar Sekarang'), findsOneWidget);
+    expect(find.text('Daftar dengan KTM'), findsOneWidget);
     expect(find.byType(BackButton), findsNothing);
   });
 

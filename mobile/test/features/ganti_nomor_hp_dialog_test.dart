@@ -10,7 +10,7 @@ import 'package:upnvj_suruh/core/providers/repository_providers.dart';
 
 import '../support/tiruan.dart';
 
-/// Mengganti nomor HP sendiri: minta kode ke nomor baru, lalu konfirmasi.
+/// Mengganti nomor HP sendiri: nomor baru + password akun, tanpa kode OTP.
 ///
 /// Diuji lewat aplikasi utuh dari layar profil, bukan `GantiNomorHpDialog`
 /// sendirian, karena yang paling mungkin salah bukan isi dialognya melainkan
@@ -69,29 +69,39 @@ void main() {
 
   const nomorBaru = '081399998888';
 
+  /// Dicari di dalam dialog saja: layar profil di belakangnya punya tombol
+  /// "Simpan" sendiri untuk kartu sunting.
+  Finder diDialog(Finder finder) =>
+      find.descendant(of: find.byType(AlertDialog), matching: finder);
+  Finder tombolSimpan() =>
+      diDialog(find.widgetWithText(FilledButton, 'Simpan'));
+
+  Future<void> isiDanSimpan(
+    WidgetTester tester, {
+    required String nomor,
+    String password = FakeAuthRepository.passwordContoh,
+  }) async {
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Nomor HP baru'),
+      nomor,
+    );
+    await tester.enterText(
+      diDialog(find.widgetWithText(TextFormField, 'Password')),
+      password,
+    );
+    await tester.tap(tombolSimpan());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+  }
+
   testWidgets('alur lengkap sampai nomornya berubah di kartu identitas', (
     tester,
   ) async {
     final authRepo = await bukaDialog(tester);
+    expect(find.textContaining('kode'), findsNothing);
 
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Nomor HP baru'),
-      nomorBaru,
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Kirim kode'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-
-    expect(find.textContaining(nomorBaru), findsWidgets);
-
-    final kode = authRepo.kodeUntuk(nomorBaru);
-    expect(kode, isNotNull);
-
-    await tester.enterText(find.widgetWithText(TextFormField, 'Kode'), kode!);
-    await tester.tap(find.widgetWithText(FilledButton, 'Konfirmasi'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.pumpAndSettle();
+    await isiDanSimpan(tester, nomor: nomorBaru);
 
     // Dialognya tertutup, dan authRepositoryProvider sudah membawa nomor baru
     // -- yang membuktikan sambungannya, bukan cuma dialog yang melapor sendiri.
@@ -105,29 +115,15 @@ void main() {
     );
   });
 
-  testWidgets('kode yang salah menampilkan galat, dialog tidak tertutup', (
+  testWidgets('password yang salah menampilkan galat, dialog tidak tertutup', (
     tester,
   ) async {
     final authRepo = await bukaDialog(tester);
 
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Nomor HP baru'),
-      nomorBaru,
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Kirim kode'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Kode'),
-      '000000',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Konfirmasi'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    await isiDanSimpan(tester, nomor: nomorBaru, password: 'bukanIni123');
 
     expect(find.byType(AlertDialog), findsOneWidget);
-    expect(find.textContaining('Kode salah'), findsOneWidget);
+    expect(find.textContaining('Password salah'), findsOneWidget);
     // Dan nomor akunnya tidak ikut berubah gara-gara percobaan yang gagal.
     expect(authRepo.userAktif?.noHp, SeedData.klien.noHp);
   });
@@ -141,31 +137,36 @@ void main() {
       find.widgetWithText(TextFormField, 'Nomor HP baru'),
       SeedData.klien.noHp,
     );
-    await tester.tap(find.widgetWithText(FilledButton, 'Kirim kode'));
+    await tester.tap(tombolSimpan());
     await tester.pump();
 
-    // Ditolak validator lokal: tidak ada jeda jaringan yang harus ditunggu
-    // pump, dan pesannya bicara soal nomor yang sekarang, bukan soal kode
-    // yang salah.
+    // Ditolak validator lokal: tidak ada jeda jaringan yang harus ditunggu.
     expect(find.textContaining('nomor yang sekarang'), findsOneWidget);
+  });
+
+  testWidgets('password kosong ditolak sebelum ke server', (tester) async {
+    await bukaDialog(tester);
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Nomor HP baru'),
+      nomorBaru,
+    );
+    await tester.tap(tombolSimpan());
+    await tester.pump();
+
+    expect(find.text('Password belum diisi'), findsOneWidget);
   });
 
   testWidgets('nomor yang sudah dipakai akun lain ditolak', (tester) async {
     final authRepo = await bukaDialog(tester);
 
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Nomor HP baru'),
-      SeedData.runner.noHp,
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Kirim kode'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    await isiDanSimpan(tester, nomor: SeedData.runner.noHp);
 
     expect(find.textContaining('sudah dipakai akun lain'), findsOneWidget);
     expect(authRepo.userAktif?.noHp, SeedData.klien.noHp);
   });
 
-  testWidgets('batal di langkah nomor tidak mengubah apa pun', (tester) async {
+  testWidgets('batal tidak mengubah apa pun', (tester) async {
     final authRepo = await bukaDialog(tester);
 
     await tester.tap(find.widgetWithText(TextButton, 'Batal'));
@@ -173,27 +174,5 @@ void main() {
 
     expect(find.byType(AlertDialog), findsNothing);
     expect(authRepo.userAktif?.noHp, SeedData.klien.noHp);
-  });
-
-  testWidgets('tautan ganti nomor di langkah kode kembali ke langkah awal', (
-    tester,
-  ) async {
-    await bukaDialog(tester);
-
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Nomor HP baru'),
-      nomorBaru,
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Kirim kode'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-
-    expect(find.widgetWithText(TextFormField, 'Kode'), findsOneWidget);
-
-    await tester.tap(find.widgetWithText(TextButton, 'Ganti nomor'));
-    await tester.pump();
-
-    expect(find.widgetWithText(TextFormField, 'Nomor HP baru'), findsOneWidget);
-    expect(find.widgetWithText(TextFormField, 'Kode'), findsNothing);
   });
 }

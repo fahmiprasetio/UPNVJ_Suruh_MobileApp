@@ -178,90 +178,22 @@ builder.Services.AddHttpClient<IStatusPembayaranMidtrans, StatusPembayaranMidtra
         Convert.ToBase64String(Encoding.ASCII.GetBytes($"{midtransServerKey}:")));
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
-// --- OTP ---
+// --- Masuk dan verifikasi KTM ---
 
 builder.Services.AddMemoryCache();
-builder.Services.AddSingleton<PenyimpanOtpMemori>();
-builder.Services.AddSingleton<PembuatKodeOtp>();
 
 // Jam sistem, didaftarkan sebagai layanan alih-alih dibaca lewat DateTime.UtcNow di dalam
-// kelas yang membutuhkannya. Aturan yang berjendela satu jam hanya bisa diuji kalau jamnya
-// bisa digeser tes, dan aturan yang tidak pernah diuji baru ketahuan rusaknya saat dipakai.
+// kelas yang membutuhkannya. Aturan yang berjendela waktu hanya bisa diuji kalau jamnya
+// bisa digeser tes.
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddSingleton<PembatasOtpMemori>();
-builder.Services.AddSingleton<PenyimpanTantanganMasuk>();
+builder.Services.AddSingleton<PembatasMasuk>();
+builder.Services.AddSingleton<PemeriksaPassword>();
+builder.Services.AddSingleton<PenyimpanKtm>();
 
-var twilioAccountSid = builder.Configuration["Whatsapp:Twilio:AccountSid"];
-var twilioAuthToken = builder.Configuration["Whatsapp:Twilio:AuthToken"];
-var twilioNomorPengirim = builder.Configuration["Whatsapp:Twilio:NomorPengirim"];
-var twilioContentSid = builder.Configuration["Whatsapp:Twilio:SandboxContentSid"];
-var tokenWhatsapp = builder.Configuration["Whatsapp:AccessToken"];
-var twilioDikonfigurasi = new[]
-{
-    twilioAccountSid,
-    twilioAuthToken,
-    twilioNomorPengirim,
-    twilioContentSid,
-}.Any(nilai => !string.IsNullOrWhiteSpace(nilai));
-
-if (twilioDikonfigurasi)
-{
-    var twilioKurang = new Dictionary<string, string?>
-    {
-        ["Whatsapp:Twilio:AccountSid"] = twilioAccountSid,
-        ["Whatsapp:Twilio:AuthToken"] = twilioAuthToken,
-        ["Whatsapp:Twilio:NomorPengirim"] = twilioNomorPengirim,
-        ["Whatsapp:Twilio:SandboxContentSid"] = twilioContentSid,
-    }
-        .Where(pasangan => string.IsNullOrWhiteSpace(pasangan.Value))
-        .Select(pasangan => pasangan.Key)
-        .ToArray();
-
-    if (twilioKurang.Length > 0)
-    {
-        throw new InvalidOperationException(
-            "Konfigurasi Twilio belum lengkap. Isi: " + string.Join(", ", twilioKurang));
-    }
-
-    // Dicek lebih dulu daripada Meta. Content SID sandbox diwajibkan agar OTP tetap dapat
-    // dikirim di luar jendela percakapan 24 jam, termasuk saat demo dimulai ulang.
-    builder.Services.AddHttpClient<IPengirimOtp, PengirimOtpWhatsappTwilio>(client =>
-    {
-        client.BaseAddress = new Uri("https://api.twilio.com");
-        client.DefaultRequestHeaders.Authorization = PengirimOtpWhatsappTwilio.BuatHeaderOtorisasi(
-            twilioAccountSid!,
-            twilioAuthToken!
-        );
-    });
-}
-else if (!string.IsNullOrWhiteSpace(tokenWhatsapp))
-{
-    // Dipilih lebih dulu daripada mengecek lingkungan: begitu kredensialnya diisi lewat
-    // dotnet user-secrets, mesin pengembang pun mengirim OTP sungguhan, karena itu justru
-    // yang dibutuhkan untuk mencoba jalur WhatsApp-nya sendiri sebelum dipasang di produksi.
-    builder.Services.AddHttpClient<IPengirimOtp, PengirimOtpWhatsapp>(client =>
-    {
-        client.BaseAddress = new Uri("https://graph.facebook.com");
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
-            "Bearer",
-            tokenWhatsapp
-        );
-    });
-}
-else if (builder.Environment.IsDevelopment())
-{
-    builder.Services.AddSingleton<IPengirimOtp, PengirimOtpLog>();
-}
-else
-{
-    // Sengaja tidak ada pengirim bawaan untuk produksi. Menyala tanpa pengirim yang benar
-    // lebih berbahaya daripada tidak menyala: pengirim yang menulis kode ke log berarti
-    // siapa pun yang bisa membaca log bisa masuk sebagai siapa pun.
-    throw new InvalidOperationException(
-        "Belum ada IPengirimOtp untuk lingkungan non-Development. Isi kredensial Twilio atau " +
-        "Meta WhatsApp lewat dotnet user-secrets sebelum menjalankan ini di luar mesin " +
-        "pengembang.");
-}
+// Foto KTM diperiksa Tesseract OCR yang dipanggil lewat baris perintah. Kalau programnya
+// belum terpasang, server tetap menyala; pendaftaran baru yang dijawab 503 dengan pesan
+// yang jelas, dan log menyebut cara memasangnya.
+builder.Services.AddSingleton<IPemeriksaKtm, PemeriksaKtmTesseract>();
 
 // --- Notifikasi push ---
 //
@@ -303,9 +235,7 @@ else if (builder.Environment.IsDevelopment())
 }
 else
 {
-    // Sengaja menolak menyala, mengikuti keputusan yang sama dengan IPengirimOtp di atas,
-    // walaupun alasannya berbeda. Yang di sana soal keamanan; yang di sini soal kegagalan
-    // yang tidak terlihat: server produksi dengan pengirim yang cuma menulis log akan
+    // Sengaja menolak menyala. Alasannya kegagalan yang tidak terlihat: server produksi dengan pengirim yang cuma menulis log akan
     // melayani setiap permintaan dengan benar sambil tidak pernah mengirim satu notifikasi
     // pun, dan tidak ada satu pun layar yang akan menunjukkan itu.
     throw new InvalidOperationException(
@@ -428,10 +358,8 @@ builder.Services.AddAuthorization();
 // --- Batas laju ---
 //
 // Tanpa ini, setiap endpoint di sini boleh dipanggil sesering apa pun oleh siapa pun.
-// Yang paling mahal bukan bebannya melainkan endpoint minta kode: satu skrip sederhana
-// cukup untuk mengirimi satu nomor ribuan SMS, dan setiap SMS itu ditagihkan penyedia ke
-// mitra. Penjagaan per nomor HP untuk hal itu ada di PembatasOtp; yang di sini adalah
-// jaring per pemanggil untuk sisanya.
+// Penjagaan tebakan password per akun ada di PembatasMasuk; yang di sini adalah jaring per
+// pemanggil untuk sisanya.
 //
 // Angkanya semua di BatasLaju, termasuk alasan kenapa batas per alamat IP sengaja longgar.
 builder.Services.AddRateLimiter(opsi =>

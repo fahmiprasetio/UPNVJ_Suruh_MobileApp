@@ -56,17 +56,35 @@ export interface Pengguna {
    */
   ditangguhkanPada: string | null;
   alasanPenangguhan: string | null;
+  /** NIM mahasiswa, atau null untuk akun tanpa NIM (admin, runner mitra, akun lama). */
+  nim?: string | null;
+  statusVerifikasi?: StatusVerifikasi;
+}
+
+/** Tahap verifikasi KTM pendaftar. */
+export type StatusVerifikasi = 'Menunggu' | 'Disetujui' | 'Ditolak';
+
+/** Satu baris antrean verifikasi KTM. */
+export interface VerifikasiAkun {
+  id: string;
+  nama: string;
+  nim: string;
+  noHp: string;
+  status: StatusVerifikasi;
+  diajukanPada: string;
+  /** Batas janji 1x24 jam sejak pendaftaran masuk. */
+  batasPada: string;
+  /** Masih menunggu dan batasnya sudah lewat. */
+  terlambat: boolean;
+  diverifikasiPada: string | null;
+  namaAdmin: string | null;
+  alasanPenolakan: string | null;
 }
 
 export interface HasilMasuk {
   token: string;
   kedaluwarsaPada: string;
   user: Pengguna;
-}
-
-export interface TantanganMasuk {
-  tantangan: string;
-  kedaluwarsaPada: string;
 }
 
 export interface Penawaran {

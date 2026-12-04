@@ -34,11 +34,15 @@ class BatasMasukan {
   /// mengundang isian yang bukan nomor.
   static const int nomorHp = 20;
 
+  /// NIM UPNVJ: 10 angka, sesuai yang tertera di KTM. Kembaran
+  /// `BatasMasukan.Nim` di backend.
+  static const int nim = 10;
+
   /// Panjang maksimal password. Kembaran `BatasMasukan.Password` di backend.
   static const int password = 100;
 
   /// Panjang minimal password, ditegakkan server lewat `MinLength` di
-  /// `AturPasswordRequest`. Diulang di sini supaya kolomnya menolak sebelum
+  /// `DaftarRequest` dan `AturPasswordRequest`. Diulang di sini supaya kolomnya menolak sebelum
   /// sempat mengirim, bukan cuma aturan bisnis tentang kekuatan password.
   static const int passwordMinimal = 8;
 }

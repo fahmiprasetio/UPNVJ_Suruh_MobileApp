@@ -168,7 +168,7 @@ class PusatBantuanScreen extends StatelessWidget {
           _butirFaq(
             context,
             'Bagaimana cara menghapus akun saya?',
-            'Buka Pengaturan lalu pilih Hapus Akun di bagian paling bawah. Kami mengirim kode sekali pakai ke nomor HP Anda untuk memastikan itu benar Anda. Akun tidak bisa dihapus selama masih ada pesanan yang berjalan, pengembalian dana yang belum selesai, atau (untuk runner) pekerjaan aktif dan bayaran yang belum dicairkan; alasannya ditampilkan di aplikasi. Catatan transaksi tetap disimpan tanpa terhubung ke identitas Anda. Anda juga bisa menghapus akun lewat halaman web penghapusan akun tanpa memasang aplikasi.',
+            'Buka Pengaturan lalu pilih Hapus Akun di bagian paling bawah. Anda akan diminta memasukkan password akun untuk memastikan itu benar Anda. Akun tidak bisa dihapus selama masih ada pesanan yang berjalan, pengembalian dana yang belum selesai, atau (untuk runner) pekerjaan aktif dan bayaran yang belum dicairkan; alasannya ditampilkan di aplikasi. Catatan transaksi tetap disimpan tanpa terhubung ke identitas Anda. Anda juga bisa menghapus akun lewat halaman web penghapusan akun tanpa memasang aplikasi.',
           ),
           _butirFaq(
             context,

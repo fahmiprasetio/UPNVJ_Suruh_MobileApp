@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 
 import '../../core/api/galat_api.dart';
 import '../../domain/enums.dart';
@@ -7,12 +6,17 @@ import '../../domain/models/app_user.dart';
 import '../../domain/repositories/auth_repository.dart';
 import 'seed_data.dart';
 
-/// Autentikasi palsu: mencocokkan nomor HP ke daftar user contoh.
+/// Status verifikasi pendaftar di tiruan ini, kembaran `StatusVerifikasi` di server.
+enum _Status { menunggu, disetujui, ditolak }
+
+/// Autentikasi palsu: mencocokkan NIM/nomor HP dan password ke daftar user contoh.
 ///
 /// Bawaannya sudah "masuk" sebagai klien, supaya menjalankan aplikasi saat
-/// mengembangkan layar tidak dimulai dengan mengetik nomor dan kode setiap kali.
+/// mengembangkan layar tidak dimulai dengan mengetik NIM dan password setiap kali.
 /// Itu kemudahan, bukan keharusan: layar masuknya sudah ada, dan
 /// [FakeAuthRepository.belumMasuk] memulai dari sana.
+///
+/// Akun contoh di [SeedData] masuk dengan nomor HP-nya dan [passwordContoh].
 class FakeAuthRepository implements AuthRepository {
   FakeAuthRepository({AppUser? userAwal})
     : _userAktif = userAwal ?? SeedData.klien;
@@ -20,7 +24,15 @@ class FakeAuthRepository implements AuthRepository {
   /// Mulai dalam keadaan belum masuk, sehingga aplikasi terbuka di layar masuk.
   FakeAuthRepository.belumMasuk() : _userAktif = null;
 
+  /// Password semua akun contoh di [SeedData].
+  static const String passwordContoh = 'rahasia123';
+
   static const Duration _jedaJaringan = Duration(milliseconds: 300);
+
+  /// Satu kalimat untuk identitas tak dikenal maupun password salah, sama dengan
+  /// server, supaya tebakan yang meleset tidak memberi tahu bahwa setengah
+  /// jawabannya sudah benar.
+  static const String _salahMasuk = 'NIM/nomor HP atau password salah';
 
   AppUser? _userAktif;
 
@@ -28,21 +40,20 @@ class FakeAuthRepository implements AuthRepository {
   /// [SeedData.semuaUser] yang const dan dipakai bersama tes lain.
   final List<AppUser> _users = List.of(SeedData.semuaUser);
 
-  /// Kode yang sedang berlaku per nomor.
-  ///
-  /// Tiruan ini tidak menirukan batas waktu maupun batas percobaan, karena keduanya
-  /// ditegakkan server dan tidak ada gunanya diduakan di sini. Yang ditirukan cuma
-  /// sifat yang mengubah bentuk layar: kode harus diminta dulu, dan kode yang salah
-  /// ditolak.
-  final Map<String, String> _kode = {};
+  /// Password per id akun. Tiruan ini menyimpannya apa adanya karena cuma dipakai
+  /// pengembangan lokal; server sungguhan menyimpan hash-nya.
+  late final Map<String, String> _password = {
+    for (final u in SeedData.semuaUser) u.id: passwordContoh,
+  };
 
-  /// Password per nomor, cuma untuk akun yang sudah mengaturnya. Tiruan ini
-  /// menyimpannya apa adanya karena cuma dipakai pengembangan lokal, bukan
-  /// jalur sungguhan -- server sungguhan yang menyidiknya, lihat
-  /// `ApiAuthRepository`.
-  final Map<String, String> _password = {};
-  final Map<String, String> _passwordTertunda = {};
-  final Map<String, String> _tantanganMasuk = {};
+  /// Status verifikasi per id akun. Akun yang tidak ada di sini dianggap
+  /// disetujui, sama seperti akun lama di server.
+  final Map<String, _Status> _status = {};
+  final Map<String, String> _alasanPenolakan = {};
+
+  /// Kalau diisi, foto KTM berikutnya dianggap gagal pemeriksaan otomatis dengan
+  /// alasan ini. Untuk tes dan pengembang yang mau melihat layar penolakan.
+  String? alasanKtmDitolak;
 
   /// Alasan penghapusan akun ditolak, diisi tes atau pengembang untuk melihat layar
   /// dalam keadaan "belum bisa dihapus". Kosong berarti boleh.
@@ -50,8 +61,6 @@ class FakeAuthRepository implements AuthRepository {
   /// Tiruan ini tidak punya pesanan sungguhan untuk diperiksa seperti server, jadi
   /// keadaannya diatur dari luar, bukan dihitung.
   List<String> penghalangPenghapusan = [];
-
-  final Random _acak = Random();
 
   final StreamController<AppUser?> _controller =
       StreamController<AppUser?>.broadcast();
@@ -83,147 +92,146 @@ class FakeAuthRepository implements AuthRepository {
   }
 
   @override
-  Future<void> daftar({
+  Future<HasilPendaftaran> daftar({
     required String nama,
+    required String nim,
     required String noHp,
     required String password,
+    required String namaBerkasKtm,
+    required List<int> fotoKtm,
   }) async {
     await Future<void>.delayed(_jedaJaringan);
 
     final bersihNama = nama.trim();
+    final bersihNim = nim.trim();
     final bersihNoHp = noHp.trim();
-    if (bersihNama.isEmpty) {
-      throw StateError('Nama tidak boleh kosong');
-    }
-    if (bersihNoHp.isEmpty) {
-      throw StateError('Nomor HP tidak boleh kosong');
+    if (bersihNama.isEmpty) throw const GalatPermintaan('Nama belum diisi.');
+    if (fotoKtm.isEmpty) {
+      throw const GalatPermintaan('Pilih ulang foto KTM-mu.');
     }
 
-    // Nomor yang sudah punya akun berhenti di sini tanpa jejak, sama seperti di
-    // server: akun lamanya tidak diubah, akun kedua tidak dibuat, dan pemanggil
-    // tidak diberi tahu bedanya. Tiruan yang melempar di sini akan membuat layar
-    // dibangun dengan asumsi yang tidak berlaku di server.
-    if (_users.any((u) => u.noHp == bersihNoHp)) return;
+    final lama = _users.where((u) => u.nim == bersihNim).firstOrNull;
+    final statusLama = lama == null ? null : _statusDari(lama);
+    if (statusLama == _Status.menunggu) {
+      throw const GalatBentrok(
+        'Pendaftaran dengan NIM ini sudah masuk dan sedang diperiksa admin '
+        '(maks 1x24 jam).',
+      );
+    }
+    if (statusLama == _Status.disetujui) {
+      throw const GalatBentrok(
+        'NIM ini sudah terdaftar. Silakan masuk dengan NIM dan password-mu.',
+      );
+    }
+    if (_users.any((u) => u.noHp == bersihNoHp && u.id != lama?.id)) {
+      throw const GalatBentrok(
+        'Nomor HP ini sudah dipakai akun lain. Gunakan nomor HP lain yang aktif.',
+      );
+    }
 
+    final alasanKtm = alasanKtmDitolak;
+    if (alasanKtm != null) throw GalatPermintaan(alasanKtm);
+
+    // Yang pernah ditolak boleh mendaftar ulang dengan NIM yang sama; akunnya
+    // ditimpa, bukan dibuat kedua kalinya.
     final user = AppUser(
-      id: 'u-${DateTime.now().microsecondsSinceEpoch}',
+      id: lama?.id ?? 'u-${DateTime.now().microsecondsSinceEpoch}',
       nama: bersihNama,
       noHp: bersihNoHp,
+      nim: bersihNim,
       // Ditulis di sini, tidak pernah diterima dari pemanggil. Lihat aturan
-      // pemberian peran di kontrak: runner adalah pegawai mitra, dan tidak ada
-      // yang boleh mengangkat dirinya sendiri jadi pegawai.
+      // pemberian peran di kontrak.
       roles: const {UserRole.klien},
-      punyaPassword: false,
+      punyaPassword: true,
     );
-    _users.add(user);
+    _users
+      ..removeWhere((u) => u.id == user.id)
+      ..add(user);
+    _password[user.id] = password;
+    _status[user.id] = _Status.menunggu;
+    _alasanPenolakan.remove(user.id);
+
+    return HasilPendaftaran(
+      pesan:
+          'Pendaftaran terkirim. Admin akan memverifikasi KTM-mu paling lambat '
+          '1x24 jam.',
+      batasVerifikasi: DateTime.now().add(const Duration(hours: 24)),
+    );
   }
 
-  @override
-  Future<void> mintaKode({required String noHp}) async {
-    await Future<void>.delayed(_jedaJaringan);
-
-    final bersih = noHp.trim();
-    // Nomor yang tidak terdaftar berakhir sama saja, sama seperti di server. Tiruan
-    // yang membocorkan keberadaan akun akan membuat layar dibangun dengan asumsi
-    // yang tidak berlaku di server.
-    if (!_users.any((u) => u.noHp == bersih)) return;
-
-    _kode[bersih] = (_acak.nextInt(1000000)).toString().padLeft(6, '0');
+  /// Menyetujui pendaftar, seperti admin lewat dashboard web.
+  void setujuiPendaftaran(String nim) {
+    final user = _users.firstWhere((u) => u.nim == nim);
+    _status[user.id] = _Status.disetujui;
   }
 
-  /// Kode yang sedang berlaku untuk satu nomor, untuk dipakai tes.
-  ///
-  /// Sepadan dengan pengirim OTP di server yang menulis kodenya ke log saat
-  /// pengembangan. Tes butuh kode yang sungguhan dipakai sistem, bukan kode yang
-  /// ditebaknya sendiri.
-  String? kodeUntuk(String noHp) => _kode[noHp.trim()];
+  /// Menolak pendaftar dengan alasan, seperti admin lewat dashboard web.
+  void tolakPendaftaran(String nim, String alasan) {
+    final user = _users.firstWhere((u) => u.nim == nim);
+    _status[user.id] = _Status.ditolak;
+    _alasanPenolakan[user.id] = alasan;
+  }
 
   @override
   Future<AppUser> masuk({
-    required String noHp,
-    required String kode,
-    required String tantangan,
+    required String identitas,
+    required String password,
   }) async {
     await Future<void>.delayed(_jedaJaringan);
 
-    final bersihNoHp = noHp.trim();
-    final tersimpan = _kode[bersihNoHp];
-    final user = _users.where((u) => u.noHp == bersihNoHp).firstOrNull;
-
-    // Satu galat untuk semua sebab, sama seperti server. Membedakan "nomor tidak
-    // terdaftar" dari "kode salah" memberi tahu penebak bahwa setengah jawabannya
-    // sudah benar.
-    if (tersimpan == null ||
-        tersimpan != kode.trim() ||
-        user == null ||
-        _tantanganMasuk[bersihNoHp] != tantangan) {
-      throw StateError('Nomor, password, atau kode tidak cocok');
+    final bersih = identitas.trim();
+    final user = _cariMenurutIdentitas(bersih);
+    if (user == null || _password[user.id] != password) {
+      throw const GalatTidakBerwenang(_salahMasuk);
     }
 
-    // Sekali pakai.
-    _kode.remove(bersihNoHp);
-    _tantanganMasuk.remove(bersihNoHp);
-
-    var hasil = user;
-    final passwordBaru = _passwordTertunda.remove(bersihNoHp);
-    if (passwordBaru != null) {
-      _password[bersihNoHp] = passwordBaru;
-      hasil = user.copyWith(punyaPassword: true);
-      final indeks = _users.indexWhere((u) => u.id == user.id);
-      if (indeks >= 0) _users[indeks] = hasil;
+    // Status baru diungkap sesudah password terbukti benar, sama seperti server.
+    switch (_statusDari(user)) {
+      case _Status.menunggu:
+        throw const GalatDilarang(
+          'KTM-mu sedang diperiksa admin, paling lambat 1x24 jam sejak '
+          'mendaftar. Coba masuk lagi setelah disetujui.',
+        );
+      case _Status.ditolak:
+        final alasan = _alasanPenolakan[user.id];
+        throw GalatDilarang(
+          'Pendaftaranmu ditolak admin. '
+          '${alasan == null ? '' : 'Alasannya: $alasan. '}'
+          'Daftar ulang dengan NIM yang sama dan foto KTM yang benar.',
+        );
+      case _Status.disetujui:
+        break;
     }
 
+    final hasil = user.punyaPassword
+        ? user
+        : user.copyWith(punyaPassword: true);
+    _ganti(hasil);
     _userAktif = hasil;
     _controller.add(hasil);
     return hasil;
   }
 
   @override
-  Future<String> masukPassword({
-    required String noHp,
-    required String password,
-  }) async {
-    await Future<void>.delayed(_jedaJaringan);
-
-    final bersihNoHp = noHp.trim();
-    final tersimpan = _password[bersihNoHp];
-    final user = _users.where((u) => u.noHp == bersihNoHp).firstOrNull;
-
-    final tantangan = 'tantangan-${DateTime.now().microsecondsSinceEpoch}';
-    if (user == null || (tersimpan != null && tersimpan != password)) {
-      return tantangan;
-    }
-
-    if (tersimpan == null) _passwordTertunda[bersihNoHp] = password;
-    _tantanganMasuk[bersihNoHp] = tantangan;
-    _kode[bersihNoHp] = (_acak.nextInt(1000000)).toString().padLeft(6, '0');
-    return tantangan;
-  }
-
-  @override
   Future<AppUser> aturPassword({
-    required String kode,
+    String? passwordLama,
     required String password,
   }) async {
     await Future<void>.delayed(_jedaJaringan);
 
     final sekarang = _userAktif;
-    if (sekarang == null) {
-      throw StateError('Belum masuk');
+    if (sekarang == null) throw StateError('Belum masuk');
+
+    final tersimpan = _password[sekarang.id];
+    if (sekarang.punyaPassword && tersimpan != passwordLama) {
+      throw const GalatPermintaan(
+        'Password lama salah. Masukkan password yang sedang kamu pakai.',
+      );
     }
 
-    final tersimpan = _kode[sekarang.noHp];
-    if (tersimpan == null || tersimpan != kode.trim()) {
-      throw StateError('Kode salah atau sudah kedaluwarsa');
-    }
-
-    _kode.remove(sekarang.noHp);
-    _password[sekarang.noHp] = password;
-
+    _password[sekarang.id] = password;
     final baru = sekarang.copyWith(punyaPassword: true);
-    final indeks = _users.indexWhere((u) => u.id == sekarang.id);
-    if (indeks >= 0) _users[indeks] = baru;
-
+    _ganti(baru);
     _userAktif = baru;
     _controller.add(baru);
     return baru;
@@ -247,87 +255,56 @@ class FakeAuthRepository implements AuthRepository {
 
     // Dirakit lewat konstruktor, bukan `copyWith`. `copyWith` memperlakukan null
     // sebagai "jangan diubah", jadi lewat sana alamat tidak akan pernah bisa
-    // dikosongkan lagi sesudah sekali diisi — persis kemampuan yang paling mungkin
-    // dipakai orang yang pindah kos.
+    // dikosongkan lagi sesudah sekali diisi.
     final baru = AppUser(
       id: sekarang.id,
       nama: bersihNama,
       noHp: sekarang.noHp,
+      nim: sekarang.nim,
       roles: sekarang.roles,
+      punyaPassword: sekarang.punyaPassword,
       alamat: bersihAlamat == null || bersihAlamat.isEmpty
           ? null
           : bersihAlamat,
     );
 
-    // Ikut diperbarui di daftar akun contoh, supaya keluar lalu masuk lagi tidak
-    // mengembalikan nama lamanya.
-    final indeks = _users.indexWhere((u) => u.id == sekarang.id);
-    if (indeks >= 0) _users[indeks] = baru;
-
+    _ganti(baru);
     _userAktif = baru;
     _controller.add(baru);
     return baru;
   }
 
   @override
-  Future<void> mintaKodeGantiNomor({required String noHpBaru}) async {
-    await Future<void>.delayed(_jedaJaringan);
-
-    final sekarang = _userAktif;
-    if (sekarang == null) {
-      throw StateError('Belum masuk');
-    }
-
-    final bersih = noHpBaru.trim();
-    if (bersih == sekarang.noHp) {
-      throw StateError('Ini nomor yang sama dengan sekarang');
-    }
-    if (_users.any((u) => u.noHp == bersih && u.id != sekarang.id)) {
-      throw StateError('Nomor ini sudah dipakai akun lain');
-    }
-
-    // Kunci yang sama dengan kode masuk, disengaja: keduanya sama-sama
-    // membuktikan kepemilikan satu nomor HP, dan tiruan ini tidak perlu
-    // membedakan asalnya selama server sungguhan juga tidak (lihat
-    // `AuthController.MintaKodeGantiNomor`).
-    _kode[bersih] = (_acak.nextInt(1000000)).toString().padLeft(6, '0');
-  }
-
-  @override
-  Future<AppUser> konfirmasiGantiNomor({
+  Future<AppUser> gantiNomorHp({
     required String noHpBaru,
-    required String kode,
+    required String password,
   }) async {
     await Future<void>.delayed(_jedaJaringan);
 
     final sekarang = _userAktif;
-    if (sekarang == null) {
-      throw StateError('Belum masuk');
+    if (sekarang == null) throw StateError('Belum masuk');
+
+    if (_password[sekarang.id] != password) {
+      throw const GalatPermintaan(
+        'Password salah. Masukkan password akunmu untuk mengganti nomor HP.',
+      );
     }
 
     final bersih = noHpBaru.trim();
-    final tersimpan = _kode[bersih];
-    if (tersimpan == null || tersimpan != kode.trim()) {
-      throw StateError('Kode salah atau sudah kedaluwarsa');
+    if (bersih == sekarang.noHp) {
+      throw const GalatPermintaan(
+        'Ini nomor yang sama dengan sekarang, tidak ada yang perlu diganti.',
+      );
     }
     if (_users.any((u) => u.noHp == bersih && u.id != sekarang.id)) {
-      throw StateError('Nomor ini sudah dipakai akun lain');
+      throw const GalatPermintaan(
+        'Nomor ini sudah dipakai akun lain. Pastikan nomornya benar, atau '
+        'hubungi admin kalau menurutmu ini keliru.',
+      );
     }
 
-    // Sekali pakai, sama seperti kode masuk.
-    _kode.remove(bersih);
-
-    final baru = AppUser(
-      id: sekarang.id,
-      nama: sekarang.nama,
-      noHp: bersih,
-      roles: sekarang.roles,
-      alamat: sekarang.alamat,
-    );
-
-    final indeks = _users.indexWhere((u) => u.id == sekarang.id);
-    if (indeks >= 0) _users[indeks] = baru;
-
+    final baru = sekarang.copyWith(noHp: bersih);
+    _ganti(baru);
     _userAktif = baru;
     _controller.add(baru);
     return baru;
@@ -345,7 +322,7 @@ class FakeAuthRepository implements AuthRepository {
   }
 
   @override
-  Future<void> hapusAkun({required String kode}) async {
+  Future<void> hapusAkun({required String password}) async {
     await Future<void>.delayed(_jedaJaringan);
 
     final sekarang = _userAktif;
@@ -353,20 +330,19 @@ class FakeAuthRepository implements AuthRepository {
       throw StateError('Belum masuk');
     }
 
-    final tersimpan = _kode[sekarang.noHp];
-    if (tersimpan == null || tersimpan != kode.trim()) {
-      throw StateError('Kode salah atau sudah kedaluwarsa');
+    if (_password[sekarang.id] != password) {
+      throw const GalatPermintaan(
+        'Password salah. Periksa lagi password-mu lalu coba lagi.',
+      );
     }
-
-    // Kode terpakai walaupun penghapusannya ditolak, seperti di server.
-    _kode.remove(sekarang.noHp);
 
     if (penghalangPenghapusan.isNotEmpty) {
       throw GalatBentrok(penghalangPenghapusan.join('\n'));
     }
 
     _users.removeWhere((u) => u.id == sekarang.id);
-    _password.remove(sekarang.noHp);
+    _password.remove(sekarang.id);
+    _status.remove(sekarang.id);
     _userAktif = null;
     _controller.add(null);
   }
@@ -378,7 +354,7 @@ class FakeAuthRepository implements AuthRepository {
     _controller.add(null);
   }
 
-  /// Memakai satu akun contoh langsung, tanpa kode.
+  /// Memakai satu akun contoh langsung, tanpa password.
   ///
   /// Hanya untuk alat penguji ganti akun. Sengaja bukan [masuk], karena [masuk]
   /// adalah alur sungguhan yang bentuknya harus tetap sama dengan server; alat
@@ -386,6 +362,23 @@ class FakeAuthRepository implements AuthRepository {
   void pakaiAkunUji(AppUser user) {
     _userAktif = user;
     _controller.add(user);
+  }
+
+  AppUser? _cariMenurutIdentitas(String identitas) {
+    // Aturan yang sama dengan server: diawali 0 berarti nomor HP, selain itu NIM.
+    if (identitas.isEmpty) return null;
+    return identitas.startsWith('0')
+        ? _users.where((u) => u.noHp == identitas).firstOrNull
+        : _users.where((u) => u.nim == identitas).firstOrNull;
+  }
+
+  _Status _statusDari(AppUser user) => _status[user.id] ?? _Status.disetujui;
+
+  /// Ikut memperbarui daftar akun contoh, supaya keluar lalu masuk lagi tidak
+  /// mengembalikan data lamanya.
+  void _ganti(AppUser baru) {
+    final indeks = _users.indexWhere((u) => u.id == baru.id);
+    if (indeks >= 0) _users[indeks] = baru;
   }
 
   void dispose() => _controller.close();

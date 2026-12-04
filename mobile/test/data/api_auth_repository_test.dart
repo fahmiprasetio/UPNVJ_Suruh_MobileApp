@@ -14,7 +14,7 @@ import 'package:upnvj_suruh/domain/enums.dart';
 /// memperbarui tes ini bersamaan, bukan melonggarkan pembacaannya supaya lolos.
 void main() {
   const passwordUji = 'sandiAman123';
-  const tantanganUji = 'tantangan-uji';
+  const fotoUji = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   const jawabanUser = {
     'id': '11111111-1111-1111-1111-111111111111',
     'nama': 'Dina Rahmawati',
@@ -23,9 +23,8 @@ void main() {
     'roles': ['Klien'],
   };
 
-  /// [badanMentah] dipakai untuk jawaban yang memang bukan JSON objek, yaitu 202
-  /// tanpa badan dari endpoint daftar. Menirunya sebagai `{}` akan menguji hal yang
-  /// berbeda dari yang benar-benar dikirim server.
+  /// [badanMentah] dipakai untuk jawaban yang memang bukan JSON objek. Menirunya
+  /// sebagai `{}` akan menguji hal yang berbeda dari yang benar-benar dikirim server.
   ({ApiAuthRepository repo, SesiToken sesi, List<http.Request> dikirim}) buat(
     Map<String, Object?> Function(http.Request permintaan) jawab, {
     int status = 200,
@@ -124,108 +123,116 @@ void main() {
     });
   });
 
-  group('daftar', () {
-    test('mengirim nama dan nomor yang sudah dirapikan', () async {
-      // Server menjawab 202 tanpa badan, sama untuk nomor yang terdaftar maupun
-      // belum, jadi tidak ada akun yang bisa dibaca dari jawabannya. Yang tersisa
-      // untuk diperiksa di sini cuma apa yang dikirim.
-      final uji = buat((_) => jawabanUser, status: 202, badanMentah: '');
+  /// Badan multipart dibaca sebagai latin1: isinya memuat byte foto yang belum
+  /// tentu UTF-8 yang sah.
+  String badanMultipart(http.Request permintaan) =>
+      latin1.decode(permintaan.bodyBytes);
 
-      await uji.repo.daftar(
+  Future<void> daftarUji(ApiAuthRepository repo, {String nim = '2210511087'}) =>
+      repo.daftar(
         nama: '  Dina Rahmawati ',
+        nim: ' $nim ',
         noHp: ' 081234567890 ',
         password: passwordUji,
+        namaBerkasKtm: 'ktm.png',
+        fotoKtm: fotoUji,
       );
 
-      expect(uji.dikirim.single.url.path, '/api/auth/daftar');
-      expect(jsonDecode(uji.dikirim.single.body), {
-        'nama': 'Dina Rahmawati',
-        'noHp': '081234567890',
-        'password': passwordUji,
-      });
-    });
+  Map<String, Object?> jawabanDaftar(http.Request _) => {
+    'pesan': 'Pendaftaran terkirim. Admin akan memverifikasi KTM-mu.',
+    'batasVerifikasiPada': '2026-12-04T10:00:00Z',
+  };
 
-    test('jawaban tanpa badan bukan galat', () async {
-      // Pemanggil yang mengira pendaftaran gagal karena jawabannya kosong akan
-      // menahan orang di langkah daftar padahal akunnya sudah dibuat.
-      final uji = buat((_) => jawabanUser, status: 202, badanMentah: '');
+  group('daftar', () {
+    test(
+      'mengirim multipart berisi data yang dirapikan dan foto KTM',
+      () async {
+        final uji = buat(jawabanDaftar, status: 201);
 
-      await expectLater(
-        uji.repo.daftar(
-          nama: 'Dina',
-          noHp: '081234567890',
-          password: passwordUji,
-        ),
-        completes,
+        await daftarUji(uji.repo);
+
+        final permintaan = uji.dikirim.single;
+        expect(permintaan.method, 'POST');
+        expect(permintaan.url.path, '/api/auth/daftar');
+        expect(
+          permintaan.headers['content-type'],
+          startsWith('multipart/form-data'),
+        );
+        final badan = badanMultipart(permintaan);
+        expect(badan, contains('name="Nama"\r\n\r\nDina Rahmawati\r\n'));
+        expect(badan, contains('name="Nim"\r\n\r\n2210511087\r\n'));
+        expect(badan, contains('name="NoHp"\r\n\r\n081234567890\r\n'));
+        expect(badan, contains('name="Password"\r\n\r\n$passwordUji\r\n'));
+        expect(badan, contains('name="FotoKtm"; filename="ktm.png"'));
+      },
+    );
+
+    test('mengembalikan pesan dan batas verifikasi dari server', () async {
+      final uji = buat(jawabanDaftar, status: 201);
+
+      final hasil = await uji.repo.daftar(
+        nama: 'Dina',
+        nim: '2210511087',
+        noHp: '081234567890',
+        password: passwordUji,
+        namaBerkasKtm: 'ktm.jpg',
+        fotoKtm: fotoUji,
       );
+
+      expect(hasil.pesan, contains('Admin akan memverifikasi'));
+      expect(hasil.batasVerifikasi.toUtc(), DateTime.utc(2026, 12, 4, 10));
     });
 
     test('tidak pernah mengirim peran apa pun', () async {
-      // Server memang mengabaikannya, tapi kode yang meminta sesuatu yang tidak
-      // boleh diberikan akan dibaca orang berikutnya sebagai sesuatu yang
-      // seharusnya bisa.
-      final uji = buat((_) => jawabanUser, status: 202, badanMentah: '');
+      final uji = buat(jawabanDaftar, status: 201);
 
-      await uji.repo.daftar(
-        nama: 'Dina',
-        noHp: '081234567890',
-        password: passwordUji,
-      );
+      await daftarUji(uji.repo);
 
-      final badan = jsonDecode(uji.dikirim.single.body) as Map<String, dynamic>;
-      expect(badan.keys, {'nama', 'noHp', 'password'});
+      final badan = badanMultipart(uji.dikirim.single).toLowerCase();
+      expect(badan, isNot(contains('name="roles"')));
+      expect(badan, isNot(contains('name="role"')));
     });
 
-    test('mendaftar tidak sekalian membuat sesi', () async {
-      // Masih ada verifikasi kode di antara mendaftar dan masuk.
-      final uji = buat((_) => jawabanUser, status: 201);
+    test('mendaftar tidak membuat sesi: akun menunggu verifikasi', () async {
+      final uji = buat(jawabanDaftar, status: 201);
 
-      await uji.repo.daftar(
-        nama: 'Dina',
-        noHp: '081234567890',
-        password: passwordUji,
-      );
+      await daftarUji(uji.repo);
 
       expect(uji.sesi.adaSesi, isFalse);
       expect(uji.repo.userAktif, isNull);
     });
 
-    test('nomor yang sudah terdaftar muncul sebagai GalatBentrok', () async {
+    test('foto yang bukan KTM muncul sebagai GalatPermintaan', () async {
       final uji = buat(
         (_) => {
-          'title': 'Nomor sudah terdaftar',
-          'detail': 'Nomor ini sudah punya akun.',
+          'title': 'Foto KTM tidak valid',
+          'detail': 'Foto ini tidak terbaca sebagai KTM UPNVJ.',
+        },
+        status: 422,
+      );
+
+      await expectLater(
+        daftarUji(uji.repo),
+        throwsA(
+          isA<GalatPermintaan>().having(
+            (g) => g.pesan,
+            'pesan',
+            'Foto ini tidak terbaca sebagai KTM UPNVJ.',
+          ),
+        ),
+      );
+    });
+
+    test('NIM yang sudah terdaftar muncul sebagai GalatBentrok', () async {
+      final uji = buat(
+        (_) => {
+          'title': 'NIM ini sudah terdaftar',
+          'detail': 'NIM ini sudah terdaftar. Silakan masuk.',
         },
         status: 409,
       );
 
-      await expectLater(
-        uji.repo.daftar(
-          nama: 'Kembar',
-          noHp: '081234567890',
-          password: passwordUji,
-        ),
-        throwsA(isA<GalatBentrok>()),
-      );
-    });
-  });
-
-  group('minta kode', () {
-    test('mengirim nomor ke endpoint minta-kode', () async {
-      final uji = buat((_) => const {}, status: 202);
-
-      await uji.repo.mintaKode(noHp: '081234567890');
-
-      expect(uji.dikirim.single.url.path, '/api/auth/minta-kode');
-      expect(jsonDecode(uji.dikirim.single.body), {'noHp': '081234567890'});
-    });
-
-    test('nomor yang tidak terdaftar tidak dibedakan', () async {
-      // Server menjawab 202 untuk keduanya. Repository tidak boleh menambahkan
-      // pembedaan yang sudah sengaja dihilangkan di sana.
-      final uji = buat((_) => const {}, status: 202);
-
-      await expectLater(uji.repo.mintaKode(noHp: '089999999999'), completes);
+      await expectLater(daftarUji(uji.repo), throwsA(isA<GalatBentrok>()));
     });
   });
 
@@ -234,20 +241,35 @@ void main() {
         {
           'token': 'token-abc',
           'kedaluwarsaPada': '2026-08-28T12:00:00Z',
-          'user': {...jawabanUser, 'roles': roles},
+          'user': {...jawabanUser, 'nim': '2210511087', 'roles': roles},
         };
 
-    test('menyimpan token lalu mengumumkan usernya', () async {
+    test('mengirim identitas yang dirapikan dan password apa adanya', () async {
+      final uji = buat((_) => jawabanMasuk());
+
+      await uji.repo.masuk(
+        identitas: ' 2210511087 ',
+        password: ' $passwordUji',
+      );
+
+      expect(uji.dikirim.single.url.path, '/api/auth/masuk');
+      expect(jsonDecode(uji.dikirim.single.body), {
+        'identitas': '2210511087',
+        'password': ' $passwordUji',
+      });
+    });
+
+    test('menyimpan token lalu mengumumkan usernya beserta NIM', () async {
       final uji = buat((_) => jawabanMasuk());
 
       final user = await uji.repo.masuk(
-        noHp: '081234567890',
-        kode: '123456',
-        tantangan: tantanganUji,
+        identitas: '2210511087',
+        password: passwordUji,
       );
 
       expect(uji.sesi.nilai, 'token-abc');
       expect(uji.repo.userAktif, user);
+      expect(user.nim, '2210511087');
     });
 
     test('permintaan sesudah masuk sudah membawa token', () async {
@@ -259,16 +281,8 @@ void main() {
             : jawabanUser,
       );
 
-      await uji.repo.masuk(
-        noHp: '081234567890',
-        kode: '123456',
-        tantangan: tantanganUji,
-      );
-      await uji.repo.daftar(
-        nama: 'x',
-        noHp: '081200000009',
-        password: passwordUji,
-      );
+      await uji.repo.masuk(identitas: '2210511087', password: passwordUji);
+      await uji.repo.perbaruiProfil(nama: 'Dina');
 
       expect(uji.dikirim.last.headers['Authorization'], 'Bearer token-abc');
     });
@@ -277,9 +291,8 @@ void main() {
       final uji = buat((_) => jawabanMasuk(roles: ['Klien', 'Runner']));
 
       final user = await uji.repo.masuk(
-        noHp: '081234567893',
-        kode: '123456',
-        tantangan: tantanganUji,
+        identitas: '081234567893',
+        password: passwordUji,
       );
 
       expect(user.roles, {UserRole.klien, UserRole.runner});
@@ -294,9 +307,8 @@ void main() {
         final uji = buat((_) => jawabanMasuk(roles: ['Klien', 'Supervisor']));
 
         final user = await uji.repo.masuk(
-          noHp: '081234567890',
-          kode: '123456',
-          tantangan: tantanganUji,
+          identitas: '2210511087',
+          password: passwordUji,
         );
 
         expect(user.roles, {UserRole.klien});
@@ -304,19 +316,15 @@ void main() {
     );
 
     test(
-      'kode salah muncul sebagai GalatTidakBerwenang dan tidak membuat sesi',
+      'password salah muncul sebagai GalatTidakBerwenang dan tidak membuat sesi',
       () async {
         final uji = buat(
-          (_) => {'title': 'Nomor atau kode tidak cocok'},
+          (_) => {'title': 'NIM/nomor HP atau password salah'},
           status: 401,
         );
 
         await expectLater(
-          uji.repo.masuk(
-            noHp: '081234567890',
-            kode: '000000',
-            tantangan: tantanganUji,
-          ),
+          uji.repo.masuk(identitas: '2210511087', password: 'salah'),
           throwsA(isA<GalatTidakBerwenang>()),
         );
         expect(uji.sesi.adaSesi, isFalse);
@@ -324,17 +332,34 @@ void main() {
       },
     );
 
+    test('akun yang masih diverifikasi admin muncul sebagai GalatDilarang '
+        'dengan kalimat server', () async {
+      const kalimat =
+          'KTM-mu sedang diperiksa admin, paling lambat 1x24 jam sejak '
+          'mendaftar.';
+      final uji = buat(
+        (_) => {
+          'title': 'Akunmu masih diverifikasi admin',
+          'detail': kalimat,
+          'statusVerifikasi': 'Menunggu',
+        },
+        status: 403,
+      );
+
+      await expectLater(
+        uji.repo.masuk(identitas: '2210511087', password: passwordUji),
+        throwsA(isA<GalatDilarang>().having((g) => g.pesan, 'pesan', kalimat)),
+      );
+      expect(uji.sesi.adaSesi, isFalse);
+    });
+
     test(
       'jawaban tanpa token ditolak, bukan diterima sebagai sesi kosong',
       () async {
         final uji = buat((_) => {'user': jawabanUser});
 
         await expectLater(
-          uji.repo.masuk(
-            noHp: '081234567890',
-            kode: '123456',
-            tantangan: tantanganUji,
-          ),
+          uji.repo.masuk(identitas: '2210511087', password: passwordUji),
           throwsStateError,
         );
         expect(uji.sesi.adaSesi, isFalse);
@@ -348,11 +373,7 @@ void main() {
         (u) => terlihat.add(u?.nama),
       );
 
-      await uji.repo.masuk(
-        noHp: '081234567890',
-        kode: '123456',
-        tantangan: tantanganUji,
-      );
+      await uji.repo.masuk(identitas: '2210511087', password: passwordUji);
       await Future<void>.delayed(Duration.zero);
 
       expect(terlihat, [null, 'Dina Rahmawati']);
@@ -360,228 +381,77 @@ void main() {
     });
   });
 
-  group('masukPassword', () {
-    const jawabanTantangan = {
-      'tantangan': tantanganUji,
-      'kedaluwarsaPada': '2026-08-28T12:00:00Z',
-    };
-
-    test(
-      'mengirim POST dengan nomor dirapikan dan password apa adanya',
-      () async {
-        final uji = buat((_) => jawabanTantangan);
-
-        await uji.repo.masukPassword(
-          noHp: ' 081234567890 ',
-          password: 'sandiAman123',
-        );
-
-        expect(uji.dikirim.single.method, 'POST');
-        expect(uji.dikirim.single.url.path, '/api/auth/masuk-password');
-        expect(jsonDecode(uji.dikirim.single.body), {
-          'noHp': '081234567890',
-          'password': 'sandiAman123',
-        });
-      },
-    );
-
-    test('mengembalikan tantangan tanpa membuat sesi sebelum OTP', () async {
-      final uji = buat((_) => jawabanTantangan);
-
-      final tantangan = await uji.repo.masukPassword(
-        noHp: '081234567890',
-        password: 'sandiAman123',
-      );
-
-      expect(tantangan, tantanganUji);
-      expect(uji.sesi.adaSesi, isFalse);
-      expect(uji.repo.userAktif, isNull);
-    });
-
-    test('jawaban tanpa tantangan ditolak', () async {
-      final uji = buat((_) => const {});
-
-      await expectLater(
-        uji.repo.masukPassword(noHp: '081234567890', password: 'salah'),
-        throwsStateError,
-      );
-      expect(uji.sesi.adaSesi, isFalse);
-      expect(uji.repo.userAktif, isNull);
-    });
-  });
-
   group('aturPassword', () {
-    test(
-      'mengirim POST dengan kode dirapikan dan password apa adanya',
-      () async {
-        final uji = buat((_) => {...jawabanUser, 'punyaPassword': true});
+    test('mengirim password lama dan baru', () async {
+      final uji = buat((_) => {...jawabanUser, 'punyaPassword': true});
 
-        await uji.repo.aturPassword(kode: ' 123456 ', password: 'sandiAman123');
+      final hasil = await uji.repo.aturPassword(
+        passwordLama: 'lamaSekali1',
+        password: passwordUji,
+      );
 
-        expect(uji.dikirim.single.method, 'POST');
-        expect(uji.dikirim.single.url.path, '/api/auth/saya/password');
-        expect(jsonDecode(uji.dikirim.single.body), {
-          'kode': '123456',
-          'password': 'sandiAman123',
-        });
-      },
-    );
+      expect(uji.dikirim.single.url.path, '/api/auth/saya/password');
+      expect(jsonDecode(uji.dikirim.single.body), {
+        'passwordLama': 'lamaSekali1',
+        'password': passwordUji,
+      });
+      expect(hasil.punyaPassword, isTrue);
+      expect(uji.repo.userAktif?.punyaPassword, isTrue);
+    });
 
-    test(
-      'user aktif diambil dari jawaban server, membawa PunyaPassword benar',
-      () async {
-        final uji = buat((_) => {...jawabanUser, 'punyaPassword': true});
+    test('akun tanpa password tidak mengirim password lama', () async {
+      final uji = buat((_) => {...jawabanUser, 'punyaPassword': true});
 
-        final hasil = await uji.repo.aturPassword(
-          kode: '123456',
-          password: 'sandiAman123',
-        );
+      await uji.repo.aturPassword(password: passwordUji);
 
-        expect(hasil.punyaPassword, isTrue);
-        expect(uji.repo.userAktif?.punyaPassword, isTrue);
-      },
-    );
+      expect(jsonDecode(uji.dikirim.single.body), {'password': passwordUji});
+    });
 
-    test('kode yang salah muncul sebagai GalatPermintaan', () async {
+    test('password lama yang salah muncul sebagai GalatPermintaan', () async {
       final uji = buat(
         (_) => {
-          'title': 'Kode salah atau sudah kedaluwarsa',
+          'title': 'Password lama salah',
           'detail':
-              'Minta kode baru lewat /minta-kode kalau sudah lewat lima menit sejak dikirim.',
+              'Password lama salah. Masukkan password yang sedang kamu pakai.',
         },
         status: 400,
       );
 
       await expectLater(
-        uji.repo.aturPassword(kode: '000000', password: 'sandiAman123'),
+        uji.repo.aturPassword(passwordLama: 'keliru', password: passwordUji),
         throwsA(isA<GalatPermintaan>()),
       );
-      expect(uji.repo.userAktif, isNull);
     });
   });
 
-  group('mintaKodeGantiNomor', () {
-    test('mengirim POST dengan nomor baru yang sudah dirapikan', () async {
-      final uji = buat((_) => {}, status: 202, badanMentah: '');
-
-      await uji.repo.mintaKodeGantiNomor(noHpBaru: ' 081399998888 ');
-
-      expect(uji.dikirim.single.method, 'POST');
-      expect(uji.dikirim.single.url.path, '/api/auth/saya/nomor-hp/minta-kode');
-      expect(jsonDecode(uji.dikirim.single.body), {'noHpBaru': '081399998888'});
-    });
-
-    test('jawaban 202 tanpa badan bukan galat', () async {
-      final uji = buat((_) => {}, status: 202, badanMentah: '');
-
-      await expectLater(
-        uji.repo.mintaKodeGantiNomor(noHpBaru: '081399998888'),
-        completes,
-      );
-    });
-
-    /// Server menolak nomor yang sama dengan sekarang, atau yang sudah dipakai
-    /// akun lain, sebagai 400 -- lihat `AuthController.MintaKodeGantiNomor`.
-    /// Yang diuji di sini cuma pesannya sampai apa adanya ke pemanggil, bukan
-    /// dibungkus jadi galat generik.
-    test('nomor yang ditolak server muncul sebagai GalatPermintaan', () async {
-      final uji = buat(
-        (_) => {
-          'title': 'Nomor ini sudah dipakai akun lain',
-          'detail': 'Pastikan nomornya benar.',
-        },
-        status: 400,
-      );
-
-      await expectLater(
-        uji.repo.mintaKodeGantiNomor(noHpBaru: '081399998888'),
-        throwsA(
-          isA<GalatPermintaan>().having(
-            (g) => g.pesan,
-            'pesan',
-            'Pastikan nomornya benar.',
-          ),
-        ),
-      );
-    });
-
-    test('tidak mengubah user aktif', () async {
-      final uji = buat((_) => {}, status: 202, badanMentah: '');
-
-      await uji.repo.mintaKodeGantiNomor(noHpBaru: '081399998888');
-
-      // Belum ada apa pun yang berubah pada akunnya di langkah ini -- nomornya
-      // baru berganti sesudah kodenya dikonfirmasi.
-      expect(uji.repo.userAktif, isNull);
-    });
-  });
-
-  group('konfirmasiGantiNomor', () {
-    test('mengirim POST dengan nomor dan kode yang sudah dirapikan', () async {
+  group('gantiNomorHp', () {
+    test('mengirim nomor baru yang dirapikan dan password', () async {
       final uji = buat((_) => {...jawabanUser, 'noHp': '081399998888'});
 
-      await uji.repo.konfirmasiGantiNomor(
+      final hasil = await uji.repo.gantiNomorHp(
         noHpBaru: ' 081399998888 ',
-        kode: ' 123456 ',
+        password: passwordUji,
       );
 
-      expect(uji.dikirim.single.method, 'POST');
-      expect(uji.dikirim.single.url.path, '/api/auth/saya/nomor-hp/konfirmasi');
+      expect(uji.dikirim.single.url.path, '/api/auth/saya/nomor-hp');
       expect(jsonDecode(uji.dikirim.single.body), {
         'noHpBaru': '081399998888',
-        'kode': '123456',
+        'password': passwordUji,
       });
+      expect(hasil.noHp, '081399998888');
+      expect(uji.repo.userAktif?.noHp, '081399998888');
     });
 
-    test(
-      'user aktif diambil dari jawaban server, membawa nomor barunya',
-      () async {
-        final uji = buat((_) => {...jawabanUser, 'noHp': '081399998888'});
-
-        final hasil = await uji.repo.konfirmasiGantiNomor(
-          noHpBaru: '081399998888',
-          kode: '123456',
-        );
-
-        expect(hasil.noHp, '081399998888');
-        expect(uji.repo.userAktif?.noHp, '081399998888');
-      },
-    );
-
-    test('perubahan disiarkan ke penyimak user aktif', () async {
-      final uji = buat((_) => {...jawabanUser, 'noHp': '081399998888'});
-      final terlihat = <String?>[];
-      final langganan = uji.repo.watchUserAktif().listen(
-        (user) => terlihat.add(user?.noHp),
-      );
-      addTearDown(langganan.cancel);
-
-      await uji.repo.konfirmasiGantiNomor(
-        noHpBaru: '081399998888',
-        kode: '123456',
-      );
-      await Future<void>.delayed(Duration.zero);
-
-      expect(terlihat.last, '081399998888');
-    });
-
-    test('kode yang salah muncul sebagai GalatPermintaan', () async {
+    test('password salah muncul sebagai GalatPermintaan', () async {
       final uji = buat(
-        (_) => {
-          'title': 'Kode salah atau sudah kedaluwarsa',
-          'detail':
-              'Minta kode baru kalau sudah lewat lima menit sejak dikirim.',
-        },
+        (_) => {'title': 'Password salah', 'detail': 'Password salah.'},
         status: 400,
       );
 
       await expectLater(
-        uji.repo.konfirmasiGantiNomor(noHpBaru: '081399998888', kode: '000000'),
+        uji.repo.gantiNomorHp(noHpBaru: '081399998888', password: 'keliru'),
         throwsA(isA<GalatPermintaan>()),
       );
-
-      // Percobaan yang gagal tidak mengubah apa pun.
-      expect(uji.repo.userAktif, isNull);
     });
   });
 
@@ -594,11 +464,7 @@ void main() {
           'user': jawabanUser,
         },
       );
-      await uji.repo.masuk(
-        noHp: '081234567890',
-        kode: '123456',
-        tantangan: tantanganUji,
-      );
+      await uji.repo.masuk(identitas: '081234567890', password: passwordUji);
 
       await uji.repo.keluar();
 
@@ -618,18 +484,10 @@ void main() {
               }
             : jawabanUser,
       );
-      await uji.repo.masuk(
-        noHp: '081234567890',
-        kode: '123456',
-        tantangan: tantanganUji,
-      );
+      await uji.repo.masuk(identitas: '081234567890', password: passwordUji);
 
       await uji.repo.keluar();
-      await uji.repo.daftar(
-        nama: 'x',
-        noHp: '081200000009',
-        password: passwordUji,
-      );
+      await uji.repo.perbaruiProfil(nama: 'x');
 
       expect(uji.dikirim.last.headers.containsKey('Authorization'), isFalse);
     });

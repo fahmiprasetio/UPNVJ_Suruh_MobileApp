@@ -12,14 +12,13 @@ import '../../core/theme/app_theme.dart';
 /// formulir Data Safety), jadi kalau salah satunya diubah, ubah ketiganya. Tes di kedua sisi
 /// menjaga daftar judul bagian ([judulBagian]) dan kata kuncinya.
 ///
-/// Tidak ada klaim tentang penyedia yang belum aktif: penyedia pengirim kode OTP sengaja tidak
-/// disebut namanya, dan lama penyimpanan catatan transaksi sengaja tidak disebut angkanya,
-/// karena belum ada yang menegakkannya di kode.
+/// Tidak ada klaim tentang hal yang belum ditegakkan: lama penyimpanan catatan transaksi
+/// sengaja tidak disebut angkanya, karena belum ada yang menegakkannya di kode.
 class KebijakanPrivasiScreen extends StatelessWidget {
   const KebijakanPrivasiScreen({super.key});
 
   /// Ikut diubah bersama isi di bawah dan di halaman publik.
-  static const String diperbaruiPada = '20 Oktober 2026';
+  static const String diperbaruiPada = '3 Desember 2026';
 
   /// Judul bagian, urutannya sama dengan `<h2>` di halaman publik. Dipakai tes.
   static List<String> get judulBagian => [for (final b in _bagian) b.judul];
@@ -159,9 +158,17 @@ const String _pembuka =
 const List<_Bagian> _bagian = [
   _Bagian(Icons.dataset_outlined, '1. Data yang kami kumpulkan', [
     _Paragraf(
-      'nama, nomor HP, alamat bawaan (opsional), dan password (yang disimpan hanya '
+      'nama, NIM, nomor HP, alamat bawaan (opsional), dan password (yang disimpan hanya '
       'sidik hash-nya, bukan passwordnya).',
       tebal: 'Akun:',
+      butir: true,
+    ),
+    _Paragraf(
+      'foto KTM yang kamu unggah saat mendaftar. Foto ini dibaca otomatis oleh server '
+      '(OCR) untuk memastikan itu KTM UPNVJ dengan NIM yang sama, lalu diperiksa admin. '
+      'Foto disimpan di server kami, hanya bisa dilihat admin, dan metadata EXIF-nya '
+      'dibuang.',
+      tebal: 'Verifikasi mahasiswa:',
       butir: true,
     ),
     _Paragraf(
@@ -206,7 +213,8 @@ const List<_Bagian> _bagian = [
   ]),
   _Bagian(Icons.fact_check_outlined, '2. Untuk apa data dipakai', [
     _Paragraf(
-      'Untuk memverifikasi akunmu lewat kode OTP, memproses dan menyiarkan pesanan, menerima '
+      'Untuk memverifikasi bahwa kamu mahasiswa UPNVJ lewat KTM, memproses dan menyiarkan '
+      'pesanan, menerima '
       'pembayaran, mempertemukan klien dengan runner, mengirim notifikasi tentang pesananmu, '
       'membantu bila ada kendala, serta mencegah penyalahgunaan. Kami tidak menjual data '
       'pribadi dan tidak memakainya untuk iklan.',
@@ -239,12 +247,7 @@ const List<_Bagian> _bagian = [
       butir: true,
     ),
     _Paragraf(
-      'nomor HP tujuan dan isi kode.',
-      tebal: 'Penyedia layanan pesan pengirim kode OTP:',
-      butir: true,
-    ),
-    _Paragraf(
-      'memantau pesanan, pembayaran, dan membantu kendala.',
+      'memverifikasi foto KTM pendaftar, memantau pesanan, pembayaran, dan membantu kendala.',
       tebal: 'Admin UPNVJ Suruh:',
       butir: true,
     ),
@@ -254,18 +257,19 @@ const List<_Bagian> _bagian = [
       'Data dikirim lewat sambungan terenkripsi (HTTPS). Password disimpan sebagai hash, '
       'tidak dapat dibaca siapa pun, termasuk tim kami. Token sesi disimpan di penyimpanan '
       'aman perangkat. Foto bukti diproses di server untuk membuang metadata EXIF, termasuk '
-      'titik GPS kamera, sebelum disimpan. Permintaan kode OTP dan perubahan data penting '
+      'titik GPS kamera, sebelum disimpan. Percobaan masuk dan perubahan data penting '
       'dibatasi lajunya untuk mencegah penyalahgunaan.',
     ),
   ]),
   _Bagian(Icons.delete_forever_outlined, '5. Menghapus akun dan data', [
     _Paragraf(
       'Kamu bisa menghapus akunmu sendiri kapan saja: di aplikasi lewat menu Pengaturan, atau '
-      'lewat halaman web /hapus-akun tanpa perlu memasang aplikasi. Kami meminta kode OTP ke '
-      'nomor HP-mu untuk memastikan itu benar kamu.',
+      'lewat halaman web /hapus-akun tanpa perlu memasang aplikasi. Kami meminta NIM (atau '
+      'nomor HP) dan password-mu untuk memastikan itu benar kamu.',
     ),
     _Paragraf(
-      'nama, nomor HP, alamat bawaan, dan password; perangkat notifikasi; isi pesan yang kamu '
+      'nama, NIM, nomor HP, alamat bawaan, password, dan foto KTM; perangkat notifikasi; isi '
+      'pesan yang kamu '
       'kirim di percakapan pesanan; catatan pada penawaran runner; serta deskripsi, alamat '
       'jemput dan tujuan, dan catatan serah terima pada pesanan yang kamu buat sebagai '
       'klien. Akses ke akunmu langsung ditutup, termasuk sesi yang sedang berjalan.',
@@ -289,7 +293,7 @@ const List<_Bagian> _bagian = [
   ]),
   _Bagian(Icons.manage_accounts_outlined, '6. Hakmu', [
     _Paragraf(
-      'Kamu dapat memperbarui nama, alamat bawaan, nomor HP (dengan verifikasi kode OTP), dan '
+      'Kamu dapat memperbarui nama, alamat bawaan, nomor HP (dengan konfirmasi password), dan '
       'password kapan saja lewat menu Profil dan Pengaturan, serta menghapus akunmu seperti '
       'di atas.',
     ),

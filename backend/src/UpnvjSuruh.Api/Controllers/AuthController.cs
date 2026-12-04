@@ -1,6 +1,5 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
@@ -8,91 +7,181 @@ using UpnvjSuruh.Api.Auth;
 using UpnvjSuruh.Api.Contracts;
 using UpnvjSuruh.Api.Data;
 using UpnvjSuruh.Api.Domain;
+using UpnvjSuruh.Api.Media;
 
 namespace UpnvjSuruh.Api.Controllers;
 
+/// <summary>
+/// Pendaftaran mahasiswa lewat NIM + foto KTM, dan masuk dengan NIM (atau nomor HP untuk akun
+/// tanpa NIM) + password. Tidak ada kode OTP di mana pun.
+/// </summary>
+/// <remarks>
+/// Alurnya:
+/// <list type="number">
+/// <item>Mahasiswa mendaftar dengan nama, NIM, nomor HP, password, dan foto KTM.</item>
+/// <item>Foto KTM diperiksa otomatis (<see cref="IPemeriksaKtm"/>). Yang jelas bukan KTM
+/// UPNVJ ditolak saat itu juga dan tidak pernah masuk antrean.</item>
+/// <item>Yang lolos masuk antrean admin berstatus <see cref="StatusVerifikasi.Menunggu"/>.
+/// Admin menyetujui atau menolak manual lewat dashboard web, dijanjikan paling lambat 1x24
+/// jam.</item>
+/// <item>Setelah disetujui, mahasiswa masuk dengan NIM dan password yang ia buat, sebagai
+/// klien. Menjadi runner tetap lewat wawancara dan diangkat admin.</item>
+/// </list>
+/// </remarks>
 [ApiController]
 [Route("api/auth")]
 public class AuthController(
     AppDbContext db,
     TokenService token,
-    PenyimpanOtpMemori penyimpanOtp,
-    PenyimpanTantanganMasuk penyimpanTantanganMasuk,
-    PembatasOtpMemori pembatasOtp,
-    PembuatKodeOtp pembuatKode,
-    IPengirimOtp pengirimOtp,
-    IPasswordHasher<User> passwordHasher,
+    PemeriksaPassword pemeriksaPassword,
+    PembatasMasuk pembatasMasuk,
+    IPemeriksaKtm pemeriksaKtm,
+    PenyimpanKtm penyimpanKtm,
+    TimeProvider waktu,
     ILogger<AuthController> log) : ControllerBase
 {
-    /// <summary>
-    /// Anggaran percobaan masuk pakai password, dipisahkan dari anggaran kode OTP lewat
-    /// <see cref="PembatasOtpMemori.Catat"/>. Lihat penjelasan lengkapnya di sana.
-    /// </summary>
-    private const string AnggaranPassword = "password";
+    /// <summary>Janji waktu verifikasi admin.</summary>
+    public static readonly TimeSpan BatasVerifikasi = TimeSpan.FromHours(24);
+
+    private const string IdentitasAtauPasswordSalah = "NIM/nomor HP atau password salah";
 
     /// <summary>
-    /// Sidik palsu untuk MasukPassword: dibandingkan lewat PasswordHasher yang sama supaya
-    /// nomor yang belum punya password menjalankan satu putaran PBKDF2 juga, alih-alih
-    /// menjawab seketika. Tanpa ini, waktu respons membedakan "nomor belum atur password"
-    /// dari "nomor sudah atur, tebakan salah" -- oracle timing untuk daftar siapa saja
-    /// yang sudah mengatur password.
-    /// </summary>
-    private static readonly string HashPalsu = new PasswordHasher<User>().HashPassword(
-        new User { Name = "-", Phone = "-" }, "ponytail-dummy-tidak-pernah-cocok");
-
-    /// <summary>
-    /// Mendaftarkan akun baru. Selalu lahir sebagai klien, lihat <see cref="DaftarRequest"/>.
+    /// Mendaftarkan mahasiswa baru. Selalu lahir sebagai klien yang menunggu verifikasi.
     /// </summary>
     /// <remarks>
-    /// Selalu menjawab 202 tanpa badan, terdaftar maupun tidak, persis seperti
-    /// <see cref="MintaKode"/>.
+    /// Berbeda dari pendaftaran lama berbasis OTP, jawaban di sini TIDAK disamarkan: NIM yang
+    /// sudah terdaftar dijawab 409 apa adanya. Penyamaran dulu ada karena nomor HP adalah
+    /// rahasia kecil yang bisa dipakai menebak siapa pelanggan; NIM tertera di KTM dan daftar
+    /// kelas, dan pendaftar yang sah perlu tahu kenapa ia tidak bisa mendaftar.
     ///
-    /// Dulu endpoint ini menjawab 409 "Nomor sudah terdaftar", dan itu membuka kembali persis
-    /// kebocoran yang ditutup dengan susah payah di sebelahnya. Minta-kode sengaja menjawab
-    /// sama untuk semua nomor supaya ia tidak bisa dipakai memeriksa siapa saja yang punya
-    /// akun; kalau endpoint di sebelahnya menjawab berbeda untuk pertanyaan yang sama, pintu
-    /// itu tidak pernah benar-benar tertutup. Cukup coba daftar dengan nomor seseorang, dan
-    /// jawabannya menyebutkan apakah ia pelanggan di sini.
-    ///
-    /// Karena jawabannya harus sama, ia tidak boleh memuat apa pun tentang akunnya. Bukan
-    /// data akun yang baru dibuat, dan sudah pasti bukan data akun yang sudah ada: nama
-    /// pemiliknya adalah hal terakhir yang boleh diserahkan kepada orang yang cuma menebak
-    /// nomor. Yang sudah punya akun tidak diubah apa-apa, termasuk namanya.
-    ///
-    /// Bagi pendaftar yang sah, tidak ada yang hilang. Langkah berikutnya tetap sama:
-    /// minta kode, lalu masuk. Yang nomornya ternyata sudah terdaftar akan menerima kode ke
-    /// nomor itu juga, dan masuk ke akun yang memang miliknya.
-    ///
-    /// Tidak ada kode yang dikirim dari sini. Yang mengirim kode tetap satu endpoint saja,
-    /// dan batas per nomor di sana yang menjaganya dari dipakai membanjiri ponsel orang.
+    /// NIM yang pendaftarannya DITOLAK boleh didaftarkan ulang: data lamanya ditimpa dan ia
+    /// kembali ke antrean. Akun yang ditolak tidak pernah bisa masuk, jadi tidak ada yang
+    /// diambil alih dengan menimpanya.
     /// </remarks>
     [EnableRateLimiting(BatasLaju.KebijakanTamu)]
     [HttpPost("daftar")]
-    [ProducesResponseType(StatusCodes.Status202Accepted)]
-    public async Task<IActionResult> Daftar(DaftarRequest permintaan, CancellationToken batal)
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(PenyimpanKtm.BatasUkuranByte + 64 * 1024)]
+    [ProducesResponseType(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<ActionResult<DaftarResponse>> Daftar(
+        [FromForm] DaftarRequest permintaan,
+        CancellationToken batal)
     {
+        var nama = permintaan.Nama.Trim();
+        var nim = permintaan.Nim.Trim();
         var noHp = permintaan.NoHp.Trim();
+        var berkas = permintaan.FotoKtm!;
 
-        // Nomor yang sudah punya akun berhenti di sini tanpa jejak di jawaban. Yang
-        // benar-benar menjaga tetap index unik di kolom Phone, karena dua pendaftaran yang
-        // tiba bersamaan sama-sama lolos pemeriksaan yang cuma membaca.
-        if (await db.Users.AnyAsync(u => u.Phone == noHp, batal)) return Accepted();
+        // --- Foto: harus gambar JPEG/PNG utuh ---
 
-        var user = new User
+        if (berkas.Length == 0)
         {
-            Name = permintaan.Nama.Trim(),
+            return Masalah(StatusCodes.Status400BadRequest, "Foto KTM kosong", "Pilih ulang foto KTM-mu.");
+        }
+
+        if (berkas.Length > PenyimpanKtm.BatasUkuranByte)
+        {
+            return Masalah(StatusCodes.Status400BadRequest, "Foto KTM terlalu besar", "Ukuran maksimal 8 MB.");
+        }
+
+        byte[] byteMentah;
+        await using (var isi = berkas.OpenReadStream())
+        {
+            using var mentah = new MemoryStream();
+            await isi.CopyToAsync(mentah, batal);
+            byteMentah = mentah.ToArray();
+        }
+
+        using var periksaJenis = new MemoryStream(byteMentah);
+        var ekstensi = await JenisGambar.EkstensiAsync(periksaJenis, batal);
+        var sah = ekstensi switch
+        {
+            ".jpg" => ValidasiGambar.SahJpeg(byteMentah),
+            ".png" => ValidasiGambar.SahPng(byteMentah),
+            _ => false,
+        };
+        if (ekstensi is null || !sah)
+        {
+            return Masalah(
+                StatusCodes.Status400BadRequest,
+                "Berkasnya bukan foto",
+                "Unggah foto KTM berformat JPG atau PNG.");
+        }
+
+        // --- Bentrok dengan akun lain: dicek sebelum OCR yang mahal ---
+
+        var sudahAda = await db.Users.SingleOrDefaultAsync(u => u.Nim == nim, batal);
+        if (sudahAda is not null && sudahAda.StatusVerifikasi != StatusVerifikasi.Ditolak)
+        {
+            return sudahAda.StatusVerifikasi == StatusVerifikasi.Menunggu
+                ? Masalah(
+                    StatusCodes.Status409Conflict,
+                    "NIM ini sedang menunggu verifikasi",
+                    "Pendaftaran dengan NIM ini sudah masuk dan sedang diperiksa admin (maks 1x24 jam).")
+                : Masalah(
+                    StatusCodes.Status409Conflict,
+                    "NIM ini sudah terdaftar",
+                    "NIM ini sudah terdaftar. Silakan masuk dengan NIM dan password-mu.");
+        }
+
+        if (await db.Users.AnyAsync(u => u.Phone == noHp && (sudahAda == null || u.Id != sudahAda.Id), batal))
+        {
+            return Masalah(
+                StatusCodes.Status409Conflict,
+                "Nomor HP sudah dipakai akun lain",
+                "Nomor HP ini sudah dipakai akun lain. Gunakan nomor HP lain yang aktif.");
+        }
+
+        // --- Pemeriksaan otomatis: benar KTM UPNVJ dengan NIM yang sama? ---
+
+        HasilPemeriksaanKtm hasil;
+        try
+        {
+            hasil = await pemeriksaKtm.PeriksaAsync(byteMentah, ekstensi, nim, batal);
+        }
+        catch (PemeriksaKtmTidakTersediaException galat)
+        {
+            log.LogError(galat, "Pemeriksa KTM tidak tersedia.");
+            return Masalah(
+                StatusCodes.Status503ServiceUnavailable,
+                "Pemeriksaan KTM sedang tidak tersedia",
+                "Server belum bisa memeriksa foto KTM sekarang. Coba lagi beberapa saat lagi.");
+        }
+
+        if (!hasil.Lolos)
+        {
+            return Masalah(StatusCodes.Status422UnprocessableEntity, "Foto KTM tidak valid", hasil.Alasan);
+        }
+
+        // --- Lolos: simpan foto (tanpa Exif) dan masukkan ke antrean admin ---
+
+        var byteSimpan = ekstensi == ".jpg" ? PembersihExif.Buang(byteMentah) : byteMentah;
+        var namaFoto = await penyimpanKtm.SimpanAsync(byteSimpan, ekstensi, batal);
+        var fotoLama = sudahAda?.FotoKtm;
+        var sekarang = waktu.GetUtcNow().UtcDateTime;
+
+        var user = sudahAda ?? new User
+        {
+            Name = nama,
             Phone = noHp,
             // Ditulis di sini, tidak pernah diambil dari permintaan.
             Roles = [UserRole.Klien],
         };
-        // Password belum disimpan di tahap ini. Nomor yang baru diketik belum terbukti
-        // dimiliki pendaftar; menyimpannya sekarang memungkinkan orang lain mendaftarkan
-        // nomor korban lebih dulu lalu mengunci pemilik nomor dengan password penyerang.
-        // MasukPassword menahan hash-nya di tantangan sementara dan Masuk baru
-        // menyimpannya setelah OTP benar.
-        user.PasswordHash = null;
-
-        db.Users.Add(user);
+        user.Name = nama;
+        user.Phone = noHp;
+        user.Nim = nim;
+        user.PasswordHash = pemeriksaPassword.Hash(user, permintaan.Password);
+        user.FotoKtm = namaFoto;
+        user.StatusVerifikasi = StatusVerifikasi.Menunggu;
+        user.VerifikasiDiajukanPada = sekarang;
+        user.DiverifikasiPada = null;
+        user.DiverifikasiOlehAdminId = null;
+        user.AlasanPenolakan = null;
+        if (sudahAda is null) db.Users.Add(user);
 
         try
         {
@@ -100,122 +189,80 @@ public class AuthController(
         }
         catch (DbUpdateException galat) when (GalatDb.Bentrok(galat))
         {
-            // Kalah cepat dengan pendaftaran lain untuk nomor yang sama. Inilah sebabnya
-            // pemeriksaan di atas saja tidak cukup: keduanya membaca sebelum ada yang menulis,
-            // jadi keduanya sama-sama lolos. Berakhir sama dengan nomor yang memang sudah
-            // terdaftar, karena dari luar keadaannya memang sama.
+            // Kalah cepat dengan pendaftaran lain untuk NIM atau nomor yang sama.
+            penyimpanKtm.Hapus(namaFoto);
+            return Masalah(
+                StatusCodes.Status409Conflict,
+                "NIM atau nomor HP baru saja didaftarkan",
+                "Ada pendaftaran lain dengan NIM atau nomor HP yang sama. Periksa lagi datamu.");
         }
 
-        return Accepted();
+        if (fotoLama is not null) penyimpanKtm.Hapus(fotoLama);
+
+        var batas = sekarang.Add(BatasVerifikasi);
+        return StatusCode(StatusCodes.Status201Created, new DaftarResponse(
+            "Pendaftaran terkirim. Admin akan memverifikasi KTM-mu paling lambat 1x24 jam. "
+            + "Setelah disetujui, masuk dengan NIM dan password yang kamu buat.",
+            batas));
     }
 
-    /// <summary>
-    /// Meminta kode masuk dikirim ke nomor tersebut.
-    /// </summary>
+    /// <summary>Masuk dengan NIM (atau nomor HP) dan password.</summary>
     /// <remarks>
-    /// Selalu menjawab 202, terdaftar maupun tidak. Jawaban yang berbeda untuk nomor yang ada
-    /// dan tidak ada mengubah endpoint ini jadi alat memeriksa siapa saja yang punya akun,
-    /// cukup dengan mencoba nomor satu per satu.
-    ///
-    /// Dibatasi per nomor HP, bukan cuma per pemanggil. Endpoint inilah yang membuat SMS
-    /// terkirim, dan SMS itu sampai ke ponsel orang lain serta ditagihkan penyedia ke mitra.
-    /// Yang harus dijaga karena itu adalah nomor penerimanya, bukan alamat pengirimnya:
-    /// penyerang berganti IP semudah berpindah jaringan, dan tidak satu pun pergantian itu
-    /// mengubah siapa yang ponselnya berdering.
+    /// Identitas tidak terdaftar dan password salah dijawab sama persis. Status verifikasi
+    /// (menunggu/ditolak) baru disebut SETELAH password terbukti benar, jadi hanya pemilik
+    /// akunnya yang bisa tahu.
     /// </remarks>
-    [EnableRateLimiting(BatasLaju.KebijakanTamu)]
-    [HttpPost("minta-kode")]
-    [ProducesResponseType(StatusCodes.Status202Accepted)]
-    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
-    public async Task<IActionResult> MintaKode(MintaKodeRequest permintaan, CancellationToken batal)
-    {
-        var noHp = permintaan.NoHp.Trim();
-
-        // Diperiksa sebelum basis data disentuh, dan berlaku untuk nomor mana pun.
-        //
-        // Membatasi hanya nomor yang terdaftar akan mengembalikan kebocoran yang ditutup
-        // dengan menjawab 202 untuk semua orang: 429 yang cuma muncul pada sebagian nomor
-        // adalah cara memeriksa siapa saja yang punya akun, cukup dengan mencoba nomor satu
-        // per satu sampai ada yang menjawab berbeda.
-        var izin = pembatasOtp.Catat(noHp);
-        if (!izin.Boleh)
-        {
-            return TerlaluSeringMintaKode(
-                izin.TungguLagi,
-                "Kode masuk sudah dikirim beberapa kali ke nomor ini. "
-                + "Tunggu sebentar sebelum meminta lagi.");
-        }
-
-        var terdaftar = await db.Users.AnyAsync(u => u.Phone == noHp, batal);
-
-        if (terdaftar)
-        {
-            var kode = pembuatKode.Buat();
-            penyimpanOtp.Simpan(noHp, kode);
-            await pengirimOtp.KirimAsync(noHp, kode, batal);
-        }
-
-        return Accepted();
-    }
-
-    /// <summary>
-    /// Menukar OTP dan tantangan password yang benar dengan token.
-    /// </summary>
     [EnableRateLimiting(BatasLaju.KebijakanTamu)]
     [HttpPost("masuk")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<MasukResponse>> Masuk(MasukRequest permintaan, CancellationToken batal)
     {
-        var noHp = permintaan.NoHp.Trim();
+        var identitas = permintaan.Identitas.Trim();
 
-        var user = await db.Users.SingleOrDefaultAsync(u => u.Phone == noHp, batal);
+        var izin = pembatasMasuk.Periksa(identitas);
+        if (!izin.Boleh) return TerlaluSeringMencoba(izin.TungguLagi);
 
-        // Tantangan membuktikan password sudah benar pada langkah sebelumnya. OTP yang
-        // diminta langsung lewat minta-kode tetap berguna untuk aksi sensitif akun, tetapi
-        // tidak dapat dipakai sendirian untuk melewati password saat masuk, termasuk admin.
-        if (user is null
-            || !penyimpanTantanganMasuk.Cocok(noHp, permintaan.Tantangan)
-            || !penyimpanOtp.Pakai(noHp, permintaan.Kode)
-            || !penyimpanTantanganMasuk.Pakai(
-                noHp,
-                permintaan.Tantangan,
-                out var passwordHashBaru))
+        var user = await PemeriksaPassword.MenurutIdentitas(db.Users, identitas)
+            .SingleOrDefaultAsync(batal);
+
+        if (!pemeriksaPassword.Cocok(user, permintaan.Password))
         {
+            pembatasMasuk.CatatGagal(identitas);
             return Unauthorized(new ProblemDetails
             {
-                Title = "Nomor, password, atau kode tidak cocok",
+                Title = IdentitasAtauPasswordSalah,
                 Status = StatusCodes.Status401Unauthorized,
             });
         }
 
-        // Akun sebelum perubahan dua langkah belum mempunyai password. Password yang
-        // dimasukkan pada langkah pertama baru disimpan setelah kepemilikan nomor terbukti,
-        // sehingga penebak nomor tidak dapat mengambil alih akun lama.
-        if (user.PasswordHash is null)
-        {
-            if (passwordHashBaru is null)
-            {
-                return Unauthorized(new ProblemDetails
-                {
-                    Title = "Nomor, password, atau kode tidak cocok",
-                    Status = StatusCodes.Status401Unauthorized,
-                });
-            }
+        pembatasMasuk.Bersihkan(identitas);
+        await db.SaveChangesAsync(batal); // menyimpan hash baru kalau perlu di-rehash
 
-            user.PasswordHash = passwordHashBaru;
-            await db.SaveChangesAsync(batal);
+        if (user!.StatusVerifikasi == StatusVerifikasi.Menunggu)
+        {
+            var batas = (user.VerifikasiDiajukanPada ?? user.CreatedAt).Add(BatasVerifikasi);
+            return Ditolak(
+                "Akunmu masih diverifikasi admin",
+                "KTM-mu sedang diperiksa admin, paling lambat 1x24 jam sejak mendaftar. "
+                + "Coba masuk lagi setelah disetujui.",
+                StatusVerifikasi.Menunggu,
+                batas);
         }
 
-        // Akun yang ditangguhkan disebut apa adanya di sini, tidak disamarkan jadi "nomor
-        // atau kode tidak cocok" seperti dua penolakan di atas.
-        //
-        // Bedanya bukan kelalaian. Dua penolakan itu disamarkan supaya endpoint ini tidak
-        // bisa dipakai memeriksa nomor siapa saja yang punya akun. Di titik ini
-        // penyamaran itu sudah tidak menjaga apa pun: kodenya sudah benar, jadi yang
-        // bertanya sudah membuktikan memegang nomor itu. Yang tersisa cuma satu orang yang
-        // berhak tahu kenapa ia tidak bisa masuk — dan tanpa kalimat ini ia akan meminta
-        // kode berulang kali, yang setiap kalinya berbiaya SMS bagi mitra.
+        if (user.StatusVerifikasi == StatusVerifikasi.Ditolak)
+        {
+            return Ditolak(
+                "Pendaftaranmu ditolak admin",
+                "Pendaftaranmu ditolak admin. "
+                + (user.AlasanPenolakan is { Length: > 0 } alasan ? $"Alasannya: {alasan}. " : "")
+                + "Daftar ulang dengan NIM yang sama dan foto KTM yang benar.",
+                StatusVerifikasi.Ditolak,
+                null);
+        }
+
         if (user.Ditangguhkan)
         {
             return StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
@@ -230,89 +277,6 @@ public class AuthController(
 
         var (nilai, kedaluwarsa) = token.Terbitkan(user);
         return Ok(new MasukResponse(nilai, kedaluwarsa, UserResponse.Dari(user)));
-    }
-
-    /// <summary>Memverifikasi password dan mengirim OTP untuk langkah kedua.</summary>
-    /// <remarks>
-    /// Dibatasi lajunya per nomor HP lewat anggaran <see cref="AnggaranPassword"/>, terpisah
-    /// dari anggaran kode OTP -- ini jalur yang bisa dicoba berulang-ulang tanpa satu SMS
-    /// pun terkirim, jadi yang menahannya bukan biaya SMS seperti di <see cref="MintaKode"/>,
-    /// melainkan jumlah tebakan mentah. Nomor yang belum mengatur password ditolak dengan
-    /// pesan yang sama seperti password salah, supaya endpoint ini tidak bisa dipakai
-    /// memeriksa siapa saja yang sudah mengatur password.
-    /// </remarks>
-    [EnableRateLimiting(BatasLaju.KebijakanTamu)]
-    [HttpPost("masuk-password")]
-    [ProducesResponseType(StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
-    public async Task<ActionResult<TantanganMasukResponse>> MasukPassword(
-        MasukPasswordRequest permintaan,
-        CancellationToken batal)
-    {
-        var noHp = permintaan.NoHp.Trim();
-
-        var izin = pembatasOtp.Catat(noHp, AnggaranPassword);
-        if (!izin.Boleh)
-        {
-            return TerlaluSeringMintaKode(
-                izin.TungguLagi,
-                "Terlalu sering mencoba masuk. Tunggu sebentar sebelum mencoba lagi.");
-        }
-
-        var user = await db.Users.SingleOrDefaultAsync(u => u.Phone == noHp, batal);
-
-        string? passwordHashBaru = null;
-        var passwordCocok = false;
-
-        if (user is null)
-        {
-            passwordHasher.VerifyHashedPassword(new User { Name = "-", Phone = "-" }, HashPalsu, permintaan.Password);
-        }
-        else if (user.PasswordHash is null)
-        {
-            passwordHashBaru = passwordHasher.HashPassword(user, permintaan.Password);
-            passwordCocok = true;
-        }
-        else
-        {
-            var hasil = passwordHasher.VerifyHashedPassword(
-                user,
-                user.PasswordHash,
-                permintaan.Password);
-            passwordCocok = hasil != PasswordVerificationResult.Failed;
-
-            if (hasil == PasswordVerificationResult.SuccessRehashNeeded)
-            {
-                user.PasswordHash = passwordHasher.HashPassword(user, permintaan.Password);
-                await db.SaveChangesAsync(batal);
-            }
-        }
-
-        // Jawaban untuk nomor/password yang salah tetap berbentuk sukses dan tidak mengaku
-        // apakah akun ada. Hanya pemilik nomor yang dapat membedakannya dari OTP yang benar-
-        // benar tiba di WhatsApp-nya.
-        if (!passwordCocok || user is null)
-        {
-            return Ok(new TantanganMasukResponse(
-                PenyimpanTantanganMasuk.TantanganPalsu(),
-                DateTime.UtcNow.Add(PenyimpanTantanganMasuk.MasaBerlaku)));
-        }
-
-        var izinOtp = pembatasOtp.Catat(noHp);
-        if (!izinOtp.Boleh)
-        {
-            return TerlaluSeringMintaKode(
-                izinOtp.TungguLagi,
-                "Kode masuk sudah dikirim beberapa kali ke nomor ini. "
-                + "Tunggu sebentar sebelum meminta lagi.");
-        }
-
-        var kode = pembuatKode.Buat();
-        penyimpanOtp.Simpan(noHp, kode);
-        var (tantangan, kedaluwarsa) = penyimpanTantanganMasuk.Simpan(noHp, passwordHashBaru);
-        await pengirimOtp.KirimAsync(noHp, kode, batal);
-
-        return Ok(new TantanganMasukResponse(tantangan, kedaluwarsa));
     }
 
     /// <summary>Siapa pemilik token yang sedang dipakai.</summary>
@@ -358,7 +322,7 @@ public class AuthController(
     /// akun berarti alamat order lama ikut berubah saat orangnya pindah kos, dan riwayat
     /// order yang berubah sendiri adalah riwayat yang tidak bisa dipakai menengahi apa pun.
     ///
-    /// Nomor HP sengaja tidak ikut, lihat <see cref="PerbaruiProfilRequest"/>.
+    /// Nomor HP dan NIM sengaja tidak ikut, lihat <see cref="PerbaruiProfilRequest"/>.
     /// </remarks>
     [Authorize]
     [EnableRateLimiting(BatasLaju.KebijakanTulis)]
@@ -398,14 +362,7 @@ public class AuthController(
         return Ok(UserResponse.Dari(user));
     }
 
-    /// <summary>Mengatur atau mengganti password sendiri, dibuktikan lewat kode OTP.</summary>
-    /// <remarks>
-    /// Kodenya diminta lewat <see cref="MintaKode"/> yang sudah ada -- tidak ada endpoint
-    /// baru untuk mengirim kode di sini, karena nomor tujuannya sudah pasti nomor akun yang
-    /// sedang masuk, persis yang sudah dilayani endpoint itu. Yang baru cuma langkah
-    /// penukarannya, dan itu bukan kelonggaran: OTP tetap syarat wajib supaya password yang
-    /// diatur lewat token curian sesaat tidak bertahan lebih lama dari token itu sendiri.
-    /// </remarks>
+    /// <summary>Mengganti password sendiri, dibuktikan dengan password lama.</summary>
     [Authorize]
     [EnableRateLimiting(BatasLaju.KebijakanTulis)]
     [HttpPost("saya/password")]
@@ -419,147 +376,61 @@ public class AuthController(
         var user = await db.Users.SingleOrDefaultAsync(u => u.Id == User.Id(), batal);
         if (user is null) return Unauthorized();
 
-        if (!penyimpanOtp.Pakai(user.Phone, permintaan.Kode))
+        // Akun lama yang belum pernah punya password boleh mengatur yang pertama tanpa
+        // password lama; selain itu password lama wajib benar.
+        if (user.PasswordHash is not null
+            && !pemeriksaPassword.Cocok(user, permintaan.PasswordLama ?? string.Empty))
         {
-            return BadRequest(new ProblemDetails
-            {
-                Title = "Kode salah atau sudah kedaluwarsa",
-                Detail = "Minta kode baru lewat /minta-kode kalau sudah lewat lima menit sejak dikirim.",
-                Status = StatusCodes.Status400BadRequest,
-            });
+            return Masalah(
+                StatusCodes.Status400BadRequest,
+                "Password lama salah",
+                "Password lama salah. Masukkan password yang sedang kamu pakai.");
         }
 
-        user.PasswordHash = passwordHasher.HashPassword(user, permintaan.Password);
+        user.PasswordHash = pemeriksaPassword.Hash(user, permintaan.Password);
         await db.SaveChangesAsync(batal);
 
         return Ok(UserResponse.Dari(user));
     }
 
-    /// <summary>Langkah pertama mengganti nomor HP sendiri: kirim kode ke nomor barunya.</summary>
+    /// <summary>Mengganti nomor HP sendiri, dibuktikan dengan password.</summary>
     /// <remarks>
-    /// Sebelum ini, mengganti nomor menuntut menghubungi admin (lihat <see
-    /// cref="PerbaruiProfilRequest"/> untuk alasan kenapa <see cref="PerbaruiSaya"/> sendiri
-    /// tidak bisa dipakai): pemiliknya tidak bisa membuktikan kepemilikan nomor barunya lewat
-    /// satu kolom isian, dan admin pun belum punya endpoint untuk itu.
-    ///
-    /// Dikirim ke nomor BARU, bukan nomor lama. Kepemilikan nomor lama sudah terbukti lewat
-    /// token yang sedang dipegang; yang belum terbukti justru nomor barunya, dan itulah yang
-    /// harus dibuktikan sebelum ia menggantikan yang lama.
-    ///
-    /// Berbeda dari <see cref="MintaKode"/>, jawabannya TIDAK disamarkan sama untuk semua
-    /// keadaan. Penyamaran di sana ada supaya endpoint tanpa token itu tidak bisa dipakai
-    /// memeriksa siapa saja yang punya akun; endpoint ini menuntut token yang sah lebih
-    /// dulu, jadi pemanggilnya sudah bukan tamu yang bisa mencoba nomor siapa saja tanpa
-    /// modal. Menyamarkan "nomor ini sudah dipakai akun lain" di sini cuma membuat kode yang
-    /// tidak akan pernah datang, dan pemiliknya menduga aplikasinya rusak, bukan bahwa
-    /// nomornya keliru.
+    /// Salah password dijawab 400, bukan 401: aplikasi memperlakukan 401 pada permintaan
+    /// bertoken sebagai sesi yang ditolak dan mengeluarkan penggunanya.
     /// </remarks>
     [Authorize]
     [EnableRateLimiting(BatasLaju.KebijakanTulis)]
-    [HttpPost("saya/nomor-hp/minta-kode")]
-    [ProducesResponseType(StatusCodes.Status202Accepted)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
-    public async Task<IActionResult> MintaKodeGantiNomor(
-        MintaKodeGantiNomorRequest permintaan,
-        CancellationToken batal)
-    {
-        var user = await db.Users.SingleOrDefaultAsync(u => u.Id == User.Id(), batal);
-        if (user is null) return Unauthorized();
-
-        var noHpBaru = permintaan.NoHpBaru.Trim();
-
-        if (noHpBaru == user.Phone)
-        {
-            return BadRequest(new ProblemDetails
-            {
-                Title = "Ini nomor yang sama dengan sekarang",
-                Detail = "Tidak ada yang perlu diganti.",
-                Status = StatusCodes.Status400BadRequest,
-            });
-        }
-
-        // Diperiksa SEBELUM menyentuh pembatas laju, bukan sesudahnya. Pembatasnya
-        // dikunci per nomor HP dan dibagi dengan alur masuk (lihat di bawah), jadi
-        // permintaan yang sudah pasti gagal di sini tidak boleh ikut membakar jatah nomor
-        // itu — kalau tidak, siapa pun yang tahu sebuah nomor terdaftar bisa mengirim lima
-        // permintaan ganti-nomor ke nomor itu tanpa satu SMS pun benar-benar terkirim, dan
-        // pemilik nomornya kehabisan jatah minta kode masuk tanpa pernah tahu kenapa.
-        if (await db.Users.AnyAsync(u => u.Phone == noHpBaru && u.Id != user.Id, batal))
-        {
-            return BadRequest(new ProblemDetails
-            {
-                Title = "Nomor ini sudah dipakai akun lain",
-                Detail = "Pastikan nomornya benar, atau hubungi admin kalau menurutmu ini keliru.",
-                Status = StatusCodes.Status400BadRequest,
-            });
-        }
-
-        // Kunci yang sama dengan pembatas di MintaKode: nomor HP, bukan pemanggilnya.
-        // Endpoint ini yang membuat SMS terkirim, dan nomor barunya boleh saja bukan milik
-        // pemanggil sendiri kalau ia salah ketik — orang lain yang ponselnya berdering
-        // karenanya tetap harus dilindungi dari banjir kode.
-        var izin = pembatasOtp.Catat(noHpBaru);
-        if (!izin.Boleh)
-        {
-            return TerlaluSeringMintaKode(
-                izin.TungguLagi,
-                "Kode verifikasi sudah dikirim beberapa kali ke nomor ini. "
-                + "Tunggu sebentar sebelum meminta lagi.");
-        }
-
-        var kode = pembuatKode.Buat();
-        penyimpanOtp.Simpan(noHpBaru, kode);
-        await pengirimOtp.KirimAsync(noHpBaru, kode, batal);
-
-        return Accepted();
-    }
-
-    /// <summary>Langkah kedua: menukar kode yang benar dengan nomor HP yang baru.</summary>
-    /// <remarks>
-    /// Token yang sedang dipegang tetap berlaku sesudah ini, tidak diterbitkan ulang. Ia
-    /// cuma membawa id akun, nama, dan peran (lihat <see cref="TokenService"/>) — tidak ada
-    /// klaim nomor HP di dalamnya yang perlu disegarkan, persis seperti mengganti nama di
-    /// <see cref="PerbaruiSaya"/> juga tidak menuntut token baru.
-    /// </remarks>
-    [Authorize]
-    [EnableRateLimiting(BatasLaju.KebijakanTulis)]
-    [HttpPost("saya/nomor-hp/konfirmasi")]
+    [HttpPost("saya/nomor-hp")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    public async Task<ActionResult<UserResponse>> KonfirmasiGantiNomor(
-        KonfirmasiGantiNomorRequest permintaan,
+    public async Task<ActionResult<UserResponse>> GantiNomorHp(
+        GantiNomorHpRequest permintaan,
         CancellationToken batal)
     {
         var user = await db.Users.SingleOrDefaultAsync(u => u.Id == User.Id(), batal);
         if (user is null) return Unauthorized();
 
-        var noHpBaru = permintaan.NoHpBaru.Trim();
-
-        if (!penyimpanOtp.Pakai(noHpBaru, permintaan.Kode))
+        if (!pemeriksaPassword.Cocok(user, permintaan.Password))
         {
-            return BadRequest(new ProblemDetails
-            {
-                Title = "Kode salah atau sudah kedaluwarsa",
-                Detail = "Minta kode baru kalau sudah lewat lima menit sejak dikirim.",
-                Status = StatusCodes.Status400BadRequest,
-            });
+            return Masalah(
+                StatusCodes.Status400BadRequest,
+                "Password salah",
+                "Password salah. Masukkan password akunmu untuk mengganti nomor HP.");
         }
 
-        // Diperiksa lagi di sini, bukan cuma di langkah minta-kode. Jendela lima menit di
-        // antara keduanya cukup lama bagi nomor yang sama diklaim akun lain, dan index unik
-        // di bawah cuma menjaga dari tabrakan yang benar-benar bersamaan, bukan yang
-        // berjarak beberapa menit seperti ini.
+        var noHpBaru = permintaan.NoHpBaru.Trim();
+        if (noHpBaru == user.Phone)
+        {
+            return Masalah(StatusCodes.Status400BadRequest, "Ini nomor yang sama dengan sekarang", "Ini nomor yang sama dengan sekarang, tidak ada yang perlu diganti.");
+        }
+
         if (await db.Users.AnyAsync(u => u.Phone == noHpBaru && u.Id != user.Id, batal))
         {
-            return BadRequest(new ProblemDetails
-            {
-                Title = "Nomor ini sudah dipakai akun lain",
-                Detail = "Nomor ini terlanjur dipakai akun lain sebelum verifikasimu selesai.",
-                Status = StatusCodes.Status400BadRequest,
-            });
+            return Masalah(
+                StatusCodes.Status400BadRequest,
+                "Nomor ini sudah dipakai akun lain",
+                "Nomor ini sudah dipakai akun lain. Pastikan nomornya benar, atau hubungi admin kalau menurutmu ini keliru.");
         }
 
         var lama = user.Phone;
@@ -571,15 +442,10 @@ public class AuthController(
         }
         catch (DbUpdateException galat) when (GalatDb.Bentrok(galat))
         {
-            // Kalah cepat dengan orang lain yang mengklaim nomor yang sama tepat di celah
-            // antara pemeriksaan di atas dan penyimpanan ini. Jarang, tapi index unik di
-            // kolom Phone tetap satu-satunya penjaga yang benar-benar tidak bisa dilewati.
-            return BadRequest(new ProblemDetails
-            {
-                Title = "Nomor ini sudah dipakai akun lain",
-                Detail = "Nomor ini terlanjur dipakai akun lain sebelum verifikasimu selesai.",
-                Status = StatusCodes.Status400BadRequest,
-            });
+            return Masalah(
+                StatusCodes.Status400BadRequest,
+                "Nomor ini sudah dipakai akun lain",
+                "Nomor ini baru saja dipakai akun lain.");
         }
 
         log.LogWarning(
@@ -589,28 +455,32 @@ public class AuthController(
         return Ok(UserResponse.Dari(user));
     }
 
-    /// <summary>
-    /// Jawaban 429 untuk endpoint yang mengirim kode, dipakai <see cref="MintaKode"/> dan
-    /// <see cref="MintaKodeGantiNomor"/> -- keduanya mengirim SMS dan keduanya dijaga
-    /// <see cref="PembatasOtpMemori"/> yang sama.
-    /// </summary>
-    /// <param name="detail">
-    /// Kalimatnya sengaja tidak disamakan sepenuhnya di kedua pemanggil: yang satu bicara
-    /// soal kode masuk, yang satu soal kode verifikasi nomor baru, dan pemanggilnya sudah
-    /// tahu konteks mana yang sedang berjalan sedangkan pengguna belum tentu.
-    /// </param>
-    private ObjectResult TerlaluSeringMintaKode(TimeSpan tungguLagi, string detail)
+    private ObjectResult Ditolak(string judul, string detail, StatusVerifikasi status, DateTime? batas)
     {
-        // Invariant, bukan budaya mesin. Nilai header HTTP bukan teks untuk dibaca orang,
-        // dan budaya yang memakai pemisah lain akan menghasilkan header yang tidak bisa
-        // diurai klien mana pun.
+        var masalah = new ProblemDetails
+        {
+            Title = judul,
+            Detail = detail,
+            Status = StatusCodes.Status403Forbidden,
+        };
+        masalah.Extensions["statusVerifikasi"] = status.ToString();
+        if (batas is not null) masalah.Extensions["batasVerifikasiPada"] = batas;
+        return StatusCode(StatusCodes.Status403Forbidden, masalah);
+    }
+
+    private ObjectResult Masalah(int status, string judul, string? detail) =>
+        StatusCode(status, new ProblemDetails { Title = judul, Detail = detail, Status = status });
+
+    private ObjectResult TerlaluSeringMencoba(TimeSpan tungguLagi)
+    {
+        // Invariant, bukan budaya mesin: nilai header HTTP bukan teks untuk dibaca orang.
         Response.Headers.RetryAfter = ((int)Math.Ceiling(tungguLagi.TotalSeconds))
             .ToString(CultureInfo.InvariantCulture);
 
         return StatusCode(StatusCodes.Status429TooManyRequests, new ProblemDetails
         {
-            Title = "Terlalu sering meminta kode",
-            Detail = detail,
+            Title = "Terlalu sering salah password",
+            Detail = $"Terlalu sering salah password. Tunggu sekitar {Math.Max(1, (int)Math.Ceiling(tungguLagi.TotalMinutes))} menit sebelum mencoba lagi.",
             Status = StatusCodes.Status429TooManyRequests,
         });
     }

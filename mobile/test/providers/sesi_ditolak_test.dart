@@ -143,7 +143,8 @@ void main() {
   });
 
   /// Server mati atau jaringan putus bukan alasan menghapus token. Kalau dihapus,
-  /// orangnya harus meminta kode OTP baru cuma karena backend sempat dimulai ulang.
+  /// orangnya harus mengetik NIM dan password lagi cuma karena backend sempat dimulai
+  /// ulang.
   test('server yang sedang bermasalah tidak mengeluarkan siapa pun', () async {
     final container = await wadahYangSudahMasuk(
       serverYang(menjawabSisanya: 500),

@@ -8,16 +8,40 @@ public class User
     public string? Address { get; set; }
 
     /// <summary>
-    /// Sidik password, atau <c>null</c> kalau akun ini belum pernah mengaturnya.
-    ///
-    /// Opsional dan sengaja begitu: jalur masuk utama tetap OTP, karena order di aplikasi
-    /// ini kadang mendesak dan tidak boleh menunggu pengguna mengingat password. Password
-    /// cuma jalur kedua bagi yang mau mengaturnya sendiri. Mengaturnya menuntut kode OTP ke
-    /// nomor sendiri (lihat <c>AuthController.AturPassword</c>), sama seperti mengganti
-    /// nomor HP -- token yang sedang dipegang saja tidak cukup, sebab password yang diatur
-    /// lewat token curian bertahan jauh lebih lama daripada masa berlaku token itu sendiri.
+    /// NIM mahasiswa UPNVJ, identitas masuk utama. <c>null</c> untuk akun yang lahir sebelum
+    /// pendaftaran lewat KTM (admin, runner mitra, akun lama); mereka masuk dengan nomor HP.
+    /// Unik di basis data.
+    /// </summary>
+    public string? Nim { get; set; }
+
+    /// <summary>
+    /// Sidik password. <c>null</c> hanya pada akun lama yang belum pernah mengaturnya; akun
+    /// seperti itu tidak bisa masuk sampai admin membantu mengatur ulang.
     /// </summary>
     public string? PasswordHash { get; set; }
+
+    /// <summary>
+    /// Tahap verifikasi KTM. Hanya <see cref="StatusVerifikasi.Disetujui"/> yang boleh masuk.
+    /// </summary>
+    public StatusVerifikasi StatusVerifikasi { get; set; } = StatusVerifikasi.Disetujui;
+
+    /// <summary>
+    /// Nama berkas foto KTM di folder privat <c>PenyimpanKtm</c>. Tidak pernah dilayani
+    /// sebagai berkas publik; hanya admin yang bisa membacanya lewat endpoint verifikasi.
+    /// </summary>
+    public string? FotoKtm { get; set; }
+
+    /// <summary>Kapan pendaftaran (atau pendaftaran ulang) terakhir masuk antrean admin.</summary>
+    public DateTime? VerifikasiDiajukanPada { get; set; }
+
+    /// <summary>Kapan admin menyetujui atau menolak.</summary>
+    public DateTime? DiverifikasiPada { get; set; }
+
+    /// <summary>Admin yang menyetujui atau menolak.</summary>
+    public Guid? DiverifikasiOlehAdminId { get; set; }
+
+    /// <summary>Alasan penolakan, ditampilkan apa adanya ke pendaftar saat ia mencoba masuk.</summary>
+    public string? AlasanPenolakan { get; set; }
 
     /// <summary>
     /// Peran melekat pada pekerjaan, bukan pada orang, jadi satu akun boleh memegang

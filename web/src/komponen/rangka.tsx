@@ -59,6 +59,9 @@ export function Rangka() {
     if (path.startsWith('/order')) {
       return { judul: 'Pantauan Order', deskripsi: 'Monitoring pesanan aktif & penanganan order macet' };
     }
+    if (path.startsWith('/verifikasi')) {
+      return { judul: 'Verifikasi KTM', deskripsi: 'Antrean pendaftar mahasiswa baru, maks 1x24 jam' };
+    }
     if (path.startsWith('/pengguna')) {
       return { judul: 'Kelola Peran & Akses', deskripsi: 'Pengaturan akun klien, mitra runner, dan admin' };
     }
@@ -164,6 +167,22 @@ export function Rangka() {
               </svg>
             </span>
             {!ciut && <span className="rangka__tautan-label">Pantauan Order</span>}
+          </NavLink>
+
+          <NavLink
+            to="/verifikasi"
+            className={({ isActive }) => `rangka__tautan ${isActive ? 'aktif' : ''}`}
+            title={ciut ? 'Verifikasi KTM' : undefined}
+          >
+            <span className="rangka__tautan-ikon">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2" y="5" width="20" height="14" rx="2" />
+                <circle cx="8" cy="12" r="2.5" />
+                <line x1="13" y1="10" x2="18" y2="10" />
+                <line x1="13" y1="14" x2="17" y2="14" />
+              </svg>
+            </span>
+            {!ciut && <span className="rangka__tautan-label">Verifikasi KTM</span>}
           </NavLink>
 
           <NavLink

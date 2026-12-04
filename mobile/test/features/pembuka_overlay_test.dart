@@ -139,7 +139,7 @@ void main() {
 
     expect(find.byType(PembukaOverlay), findsNothing);
     expect(
-      find.widgetWithText(TextFormField, 'Nomor WhatsApp / HP'),
+      find.widgetWithText(TextFormField, 'NIM atau Nomor HP'),
       findsOneWidget,
     );
   });
@@ -178,7 +178,7 @@ void main() {
 
     expect(find.byType(PembukaOverlay), findsNothing);
     expect(
-      find.widgetWithText(TextFormField, 'Nomor WhatsApp / HP'),
+      find.widgetWithText(TextFormField, 'NIM atau Nomor HP'),
       findsOneWidget,
     );
   });
@@ -244,7 +244,7 @@ void main() {
 
     expect(find.byType(PembukaOverlay), findsNothing);
     expect(
-      find.widgetWithText(TextFormField, 'Nomor WhatsApp / HP'),
+      find.widgetWithText(TextFormField, 'NIM atau Nomor HP'),
       findsOneWidget,
     );
   });

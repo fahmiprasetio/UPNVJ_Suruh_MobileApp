@@ -1,21 +1,21 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api/galat_api.dart';
 import '../../core/api/tindakan_terkelola.dart';
-import '../../core/format/validasi_kontak.dart';
+import '../../core/config/batas_masukan.dart';
 import '../../core/providers/repository_providers.dart';
 import '../../core/theme/app_theme.dart';
 
-/// Menghapus akun sendiri, dalam tiga langkah: periksa, kirim kode, lalu hapus.
+/// Menghapus akun sendiri, dalam dua langkah: periksa, lalu password + hapus.
 ///
-/// Bentuknya meniru [AturPasswordDialog] (kode dulu, baru tindakan yang dilindunginya),
-/// dengan satu langkah tambahan di depan. Langkah periksa menanyakan ke server apakah
-/// akunnya boleh dihapus SEBELUM kode diminta: orang yang masih punya pesanan berjalan
-/// atau pengembalian dana yang belum selesai harus tahu itu sebelum menunggu OTP WhatsApp, bukan
-/// setelah kodenya terpakai. Server tetap memeriksa ulang di langkah terakhir, karena
-/// keadaannya bisa berubah di antara keduanya.
+/// Langkah periksa menanyakan ke server apakah akunnya boleh dihapus SEBELUM password
+/// diminta: orang yang masih punya pesanan berjalan atau pengembalian dana yang belum
+/// selesai harus tahu itu lebih dulu. Server tetap memeriksa ulang saat menghapus,
+/// karena keadaannya bisa berubah di antara keduanya.
+///
+/// Menuntut password, bukan cuma sesi yang sedang berjalan: penghapusan tidak bisa
+/// ditarik, dan sesi yang dicuri sesaat tidak boleh cukup untuk melakukannya.
 ///
 /// Persetujuan eksplisit lewat kotak centang, bukan cuma tombol: penghapusan tidak bisa
 /// ditarik, dan tombol yang berwarna merah saja mudah tertekan tanpa dibaca.
@@ -24,20 +24,18 @@ import '../../core/theme/app_theme.dart';
 /// mana pun. Tidak ada navigasi sesudahnya: yang memindahkan layar adalah berakhirnya
 /// sesi, dan itu diurus router (sama seperti saat keluar).
 class HapusAkunDialog extends ConsumerStatefulWidget {
-  const HapusAkunDialog({super.key, required this.noHp});
-
-  final String noHp;
+  const HapusAkunDialog({super.key});
 
   @override
   ConsumerState<HapusAkunDialog> createState() => _HapusAkunDialogState();
 }
 
-enum _Langkah { memeriksa, ditolak, gagalMemeriksa, mulai, isi }
+enum _Langkah { memeriksa, ditolak, gagalMemeriksa, mulai }
 
 class _HapusAkunDialogState extends ConsumerState<HapusAkunDialog>
     with TindakanTerkelola<HapusAkunDialog> {
   final _formKey = GlobalKey<FormState>();
-  final _kodeController = TextEditingController();
+  final _passwordController = TextEditingController();
 
   _Langkah _langkah = _Langkah.memeriksa;
   List<String> _penghalang = const [];
@@ -52,7 +50,7 @@ class _HapusAkunDialogState extends ConsumerState<HapusAkunDialog>
 
   @override
   void dispose() {
-    _kodeController.dispose();
+    _passwordController.dispose();
     super.dispose();
   }
 
@@ -86,16 +84,11 @@ class _HapusAkunDialogState extends ConsumerState<HapusAkunDialog>
     });
   }
 
-  Future<void> _kirimKode() => jalankan(_formKey, () async {
-    await ref.read(authRepositoryProvider).mintaKode(noHp: widget.noHp);
-    if (mounted) setState(() => _langkah = _Langkah.isi);
-  });
-
   Future<void> _hapus() => jalankan(_formKey, () async {
     final pesan = ScaffoldMessenger.of(context);
     await ref
         .read(authRepositoryProvider)
-        .hapusAkun(kode: _kodeController.text.trim());
+        .hapusAkun(password: _passwordController.text);
 
     // Sesinya sudah berakhir di titik ini dan router sudah memindahkan layar;
     // pesannya dipasang lewat pengelola pesan yang diambil SEBELUM menunggu, karena
@@ -177,36 +170,19 @@ class _HapusAkunDialogState extends ConsumerState<HapusAkunDialog>
             : (nilai) => setState(() => _paham = nilai ?? false),
         title: const Text('Saya paham dan ingin menghapus akun ini.'),
       ),
-      const SizedBox(height: AppTheme.spasiKecil),
-      Text(
-        'Kami kirim kode sekali pakai ke ${widget.noHp} untuk memastikan ini benar '
-        'kamu.',
-      ),
-    ],
-    _Langkah.isi => [
-      const Text('Masukkan kode yang dikirim ke nomormu.'),
       const SizedBox(height: AppTheme.spasiSedang),
       TextFormField(
-        controller: _kodeController,
-        keyboardType: TextInputType.number,
-        autofocus: true,
+        controller: _passwordController,
+        obscureText: true,
         enabled: !sedangMengirim,
-        inputFormatters: [
-          FilteringTextInputFormatter.digitsOnly,
-          LengthLimitingTextInputFormatter(6),
-        ],
-        textAlign: TextAlign.center,
-        style: const TextStyle(
-          fontSize: 24,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 8,
-        ),
+        maxLength: BatasMasukan.password,
         decoration: const InputDecoration(
-          labelText: 'Kode',
-          floatingLabelAlignment: FloatingLabelAlignment.center,
+          labelText: 'Password akunmu',
+          helperText: 'Untuk memastikan ini benar kamu.',
           counterText: '',
         ),
-        validator: validasiKode,
+        validator: (nilai) =>
+            (nilai ?? '').isEmpty ? 'Password belum diisi' : null,
       ),
     ],
   };
@@ -245,18 +221,8 @@ class _HapusAkunDialogState extends ConsumerState<HapusAkunDialog>
           child: const Text('Batal'),
         ),
         FilledButton(
-          onPressed: (sedangMengirim || !_paham) ? null : _kirimKode,
-          child: sedangMengirim ? spinner : const Text('Kirim kode'),
-        ),
-      ],
-      _Langkah.isi => [
-        TextButton(
-          onPressed: sedangMengirim ? null : () => Navigator.of(context).pop(),
-          child: const Text('Batal'),
-        ),
-        FilledButton(
           style: FilledButton.styleFrom(backgroundColor: galat),
-          onPressed: sedangMengirim ? null : _hapus,
+          onPressed: (sedangMengirim || !_paham) ? null : _hapus,
           child: sedangMengirim ? spinner : const Text('Hapus akun'),
         ),
       ],

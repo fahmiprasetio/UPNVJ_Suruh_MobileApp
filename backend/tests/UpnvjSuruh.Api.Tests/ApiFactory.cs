@@ -71,6 +71,7 @@ public class ApiFactory : WebApplicationFactory<Program>
                 // mengukur kode.
                 [AdminAwal.KunciKonfigurasi] = string.Empty,
                 ["Media:Folder"] = FolderMedia,
+                ["Media:FolderKtm"] = Path.Combine(FolderMedia, "ktm"),
                 // Seluruh API, termasuk Development, sekarang wajib menyalakan Snap.
                 // Ini nilai uji, bukan kredensial merchant, dan gateway-nya diganti test double
                 // oleh DatabaseApiFactory sebelum ada transaksi yang dibuat.

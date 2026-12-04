@@ -11,7 +11,7 @@ import 'package:upnvj_suruh/features/auth/masuk_screen.dart';
 
 import '../support/tiruan.dart';
 
-/// Menghapus akun sendiri lewat Pengaturan: periksa, kirim kode, lalu hapus.
+/// Menghapus akun sendiri lewat Pengaturan: periksa, lalu password + hapus.
 ///
 /// Diuji lewat aplikasi utuh dari layar Pengaturan, mengikuti alasan yang sama dengan
 /// `atur_password_dialog_test.dart`: yang paling mungkin salah adalah sambungan dialog ke
@@ -82,7 +82,16 @@ void main() {
   }
 
   Finder tombolHapus() => find.widgetWithText(FilledButton, 'Hapus akun');
-  Finder tombolKirim() => find.widgetWithText(FilledButton, 'Kirim kode');
+  Finder kolomPassword() =>
+      find.widgetWithText(TextFormField, 'Password akunmu');
+
+  Future<void> centangDanHapus(WidgetTester tester, String password) async {
+    await tester.tap(find.byType(CheckboxListTile));
+    await tester.pumpAndSettle();
+    await tester.enterText(kolomPassword(), password);
+    await tester.tap(tombolHapus());
+    await tester.pumpAndSettle();
+  }
 
   testWidgets('butir Hapus Akun tidak muncul untuk yang belum masuk', (
     tester,
@@ -106,7 +115,7 @@ void main() {
   });
 
   testWidgets(
-    'akun yang punya penghalang ditolak dengan alasannya, tanpa kode',
+    'akun yang punya penghalang ditolak dengan alasannya, tanpa kolom password',
     (tester) async {
       await bukaDialog(
         tester,
@@ -116,22 +125,23 @@ void main() {
       expect(find.text('Akunmu belum bisa dihapus saat ini:'), findsOneWidget);
       expect(find.textContaining('Masih ada 2 pesanan'), findsOneWidget);
 
-      // Tidak ada jalan untuk meminta kode atau menghapus dari keadaan ini.
-      expect(tombolKirim(), findsNothing);
+      // Tidak ada jalan untuk menghapus dari keadaan ini.
+      expect(kolomPassword(), findsNothing);
       expect(tombolHapus(), findsNothing);
       expect(find.text('Tutup'), findsOneWidget);
     },
   );
 
-  testWidgets('kirim kode mati sampai persetujuan dicentang', (tester) async {
+  testWidgets('tombol hapus mati sampai persetujuan dicentang', (tester) async {
     await bukaDialog(tester);
 
-    expect(tester.widget<FilledButton>(tombolKirim()).onPressed, isNull);
+    expect(find.textContaining('kode'), findsNothing);
+    expect(tester.widget<FilledButton>(tombolHapus()).onPressed, isNull);
 
     await tester.tap(find.byType(CheckboxListTile));
     await tester.pumpAndSettle();
 
-    expect(tester.widget<FilledButton>(tombolKirim()).onPressed, isNotNull);
+    expect(tester.widget<FilledButton>(tombolHapus()).onPressed, isNotNull);
   });
 
   testWidgets('alur lengkap: akun terhapus dan layar pindah ke layar masuk', (
@@ -139,18 +149,7 @@ void main() {
   ) async {
     final authRepo = await bukaDialog(tester);
 
-    await tester.tap(find.byType(CheckboxListTile));
-    await tester.pumpAndSettle();
-    await tester.tap(tombolKirim());
-    await tester.pumpAndSettle();
-
-    // Kode dikirim ke nomor akun yang sedang masuk, bukan nomor yang diketik.
-    final kode = authRepo.kodeUntuk(SeedData.klien.noHp);
-    expect(kode, isNotNull);
-
-    await tester.enterText(find.byType(TextFormField), kode!);
-    await tester.tap(tombolHapus());
-    await tester.pumpAndSettle();
+    await centangDanHapus(tester, FakeAuthRepository.passwordContoh);
 
     expect(authRepo.userAktif, isNull);
     // Sesinya berakhir, dan hanya itu yang memindahkan layar.
@@ -158,24 +157,26 @@ void main() {
     expect(find.text('Akunmu sudah dihapus.'), findsOneWidget);
   });
 
-  testWidgets('kode salah menampilkan galat dan akun tetap ada', (
-    tester,
-  ) async {
+  testWidgets('password kosong ditolak sebelum ke server', (tester) async {
     final authRepo = await bukaDialog(tester);
 
     await tester.tap(find.byType(CheckboxListTile));
     await tester.pumpAndSettle();
-    await tester.tap(tombolKirim());
-    await tester.pumpAndSettle();
-
-    final benar = authRepo.kodeUntuk(SeedData.klien.noHp)!;
-    final salah = benar == '000000' ? '111111' : '000000';
-
-    await tester.enterText(find.byType(TextFormField), salah);
     await tester.tap(tombolHapus());
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Kode salah'), findsOneWidget);
+    expect(find.text('Password belum diisi'), findsOneWidget);
+    expect(authRepo.userAktif, isNotNull);
+  });
+
+  testWidgets('password salah menampilkan galat dan akun tetap ada', (
+    tester,
+  ) async {
+    final authRepo = await bukaDialog(tester);
+
+    await centangDanHapus(tester, 'bukanIni123');
+
+    expect(find.textContaining('Password salah'), findsOneWidget);
     expect(authRepo.userAktif, isNotNull);
     expect(find.byType(MasukScreen), findsNothing);
   });
@@ -185,22 +186,12 @@ void main() {
     (tester) async {
       final authRepo = await bukaDialog(tester);
 
-      await tester.tap(find.byType(CheckboxListTile));
-      await tester.pumpAndSettle();
-      await tester.tap(tombolKirim());
-      await tester.pumpAndSettle();
-
       // Di antara pemeriksaan awal dan penghapusan, ada pesanan baru yang berjalan.
       authRepo.penghalangPenghapusan = [
         'Masih ada 1 pesanan yang sedang berjalan.',
       ];
 
-      await tester.enterText(
-        find.byType(TextFormField),
-        authRepo.kodeUntuk(SeedData.klien.noHp)!,
-      );
-      await tester.tap(tombolHapus());
-      await tester.pumpAndSettle();
+      await centangDanHapus(tester, FakeAuthRepository.passwordContoh);
 
       expect(find.textContaining('Masih ada 1 pesanan'), findsOneWidget);
       expect(authRepo.userAktif, isNotNull);

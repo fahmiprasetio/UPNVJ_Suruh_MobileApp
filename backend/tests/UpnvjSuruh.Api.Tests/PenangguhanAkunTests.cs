@@ -32,6 +32,7 @@ public class PenangguhanAkunTests(DatabaseApiFactory pabrik) : IClassFixture<Dat
         {
             Name = "Uji " + Guid.NewGuid().ToString("N")[..6],
             Phone = NomorBaru(),
+            PasswordHash = UjiAkun.Hash(),
             Roles = [.. roles],
         };
 
@@ -110,29 +111,16 @@ public class PenangguhanAkunTests(DatabaseApiFactory pabrik) : IClassFixture<Dat
         var (admin, _, _) = await AkunAsync(UserRole.Admin);
         (await TangguhkanAsync(admin, korbanId)).EnsureSuccessStatusCode();
 
-        var tamu = pabrik.CreateClient();
-        (await tamu.PostAsJsonAsync("/api/auth/minta-kode", new { NoHp = noHp }))
-            .EnsureSuccessStatusCode();
-
-        // Kodenya dipasang langsung lewat penyimpan OTP: yang diuji di sini penolakan
-        // karena penangguhan, bukan alur kodenya, dan kode yang salah dijawab 401 yang
-        // sama untuk semua sebab sehingga tidak bisa membedakan apa pun.
-        pabrik.Services.GetRequiredService<PenyimpanOtpMemori>().Simpan(noHp, "123456");
-        var tantangan = pabrik.Services
-            .GetRequiredService<PenyimpanTantanganMasuk>()
-            .Simpan(noHp, "sidik-password-uji").Nilai;
-
-        var masuk = await tamu.PostAsJsonAsync(
-            "/api/auth/masuk", new { NoHp = noHp, Kode = "123456", Tantangan = tantangan });
+        var masuk = await pabrik.CreateClient().PostAsJsonAsync(
+            "/api/auth/masuk", new { Identitas = noHp, Password = UjiAkun.PasswordUji });
 
         Assert.Equal(HttpStatusCode.Forbidden, masuk.StatusCode);
     }
 
     /// <summary>
-    /// Alasannya disebut apa adanya di sini, tidak disamarkan seperti dua penolakan lain di
-    /// endpoint masuk. Di titik ini kodenya sudah benar, jadi yang bertanya sudah membuktikan
-    /// memegang nomor itu; menyamarkannya cuma membuat orang meminta kode berulang kali, dan
-    /// setiap kode berbiaya SMS bagi mitra.
+    /// Alasannya disebut apa adanya di sini, tidak disamarkan seperti penolakan password
+    /// salah. Di titik ini passwordnya sudah benar, jadi yang bertanya sudah membuktikan
+    /// pemilik akunnya.
     /// </summary>
     [Fact]
     public async Task PenolakannyaMenyebutkanAlasanPenangguhan()
@@ -141,13 +129,8 @@ public class PenangguhanAkunTests(DatabaseApiFactory pabrik) : IClassFixture<Dat
         var (admin, _, _) = await AkunAsync(UserRole.Admin);
         (await TangguhkanAsync(admin, korbanId, "Nomor palsu.")).EnsureSuccessStatusCode();
 
-        pabrik.Services.GetRequiredService<PenyimpanOtpMemori>().Simpan(noHp, "123456");
-        var tantangan = pabrik.Services
-            .GetRequiredService<PenyimpanTantanganMasuk>()
-            .Simpan(noHp, "sidik-password-uji").Nilai;
-
         var masuk = await pabrik.CreateClient().PostAsJsonAsync(
-            "/api/auth/masuk", new { NoHp = noHp, Kode = "123456", Tantangan = tantangan });
+            "/api/auth/masuk", new { Identitas = noHp, Password = UjiAkun.PasswordUji });
 
         var isi = await masuk.Content.ReadAsStringAsync();
         Assert.Contains("Nomor palsu.", isi, StringComparison.Ordinal);

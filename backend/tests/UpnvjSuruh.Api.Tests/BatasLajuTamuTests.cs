@@ -24,7 +24,7 @@ public class BatasLajuTamuTests(ApiFactory pabrik) : IClassFixture<ApiFactory>
         var klien = pabrik.CreateClient();
 
         async Task<HttpResponseMessage> Coba() =>
-            await klien.PostAsJsonAsync("/api/auth/daftar", new { Nama = "Uji", NoHp = "bukan-nomor" });
+            await klien.PostAsJsonAsync("/api/auth/masuk", new { Identitas = "", Password = "" });
 
         for (var i = 0; i < BatasLaju.TamuPerJendela; i++)
         {

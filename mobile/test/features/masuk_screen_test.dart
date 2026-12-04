@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,14 +11,21 @@ import 'package:upnvj_suruh/data/fake/fake_auth_repository.dart';
 import 'package:upnvj_suruh/data/fake/fake_order_repository.dart';
 import 'package:upnvj_suruh/data/fake/seed_data.dart';
 import 'package:upnvj_suruh/core/providers/repository_providers.dart';
+import 'package:upnvj_suruh/features/auth/pemilih_foto_ktm.dart';
 import '../support/tiruan.dart';
 
 /// Alur masuk diuji lewat aplikasi utuh, bukan layarnya sendirian, karena yang
 /// paling mungkin salah bukan isi layarnya melainkan sambungannya: apakah
 /// pengguna yang belum masuk benar-benar diantar ke sini, dan apakah ia benar-benar
 /// pergi dari sini begitu sesinya ada.
+/// PNG 1x1 yang sah, supaya pratinjau foto bisa didekode.
+final fotoUji = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+);
+
 void main() {
   const passwordUji = 'sandiAman123';
+  const nimUji = '2210511001';
 
   setUpAll(() async {
     await initializeDateFormatting('id_ID');
@@ -56,6 +64,9 @@ void main() {
           sumberTiruan,
           authRepositoryProvider.overrideWith((ref) => authRepo),
           orderRepositoryProvider.overrideWith((ref) => orderRepo),
+          pemilihFotoKtmProvider.overrideWithValue(
+            (sumber) async => FotoKtm(nama: 'ktm.png', isi: fotoUji),
+          ),
         ],
         child: const UpnvjSuruhApp(),
       ),
@@ -69,15 +80,6 @@ void main() {
     await tester.pump();
   }
 
-  Future<void> isiKode(WidgetTester tester, String nilai) async {
-    await tester.enterText(find.byType(TextField), nilai);
-    await tester.pump();
-    if (nilai.length == 6) {
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.pumpAndSettle();
-    }
-  }
-
   /// Menekan tombol lewat tulisannya.
   ///
   /// Sengaja bukan `widgetWithText(ButtonStyleButton, ...)`: `byType` mencocokkan
@@ -88,14 +90,30 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> mulaiMasuk(
+  Future<void> masukLewatLayar(
     WidgetTester tester,
-    String noHp, {
-    String password = passwordUji,
+    String identitas, {
+    String password = FakeAuthRepository.passwordContoh,
   }) async {
-    await isi(tester, 'Nomor WhatsApp / HP', noHp);
+    await isi(tester, 'NIM atau Nomor HP', identitas);
     await isi(tester, 'Password', password);
-    await tekan(tester, 'Lanjut & Kirim OTP');
+    await tekan(tester, 'Masuk');
+  }
+
+  Future<void> isiFormDaftar(
+    WidgetTester tester, {
+    String nama = 'Sari Utami',
+    String nim = nimUji,
+    String noHp = '081200000001',
+    bool pilihFoto = true,
+  }) async {
+    await tekan(tester, 'Daftar dengan KTM');
+    await isi(tester, 'Nama Lengkap', nama);
+    await isi(tester, 'NIM', nim);
+    await isi(tester, 'Nomor HP / WhatsApp', noHp);
+    await isi(tester, 'Buat Password', passwordUji);
+    await isi(tester, 'Ulangi Password', passwordUji);
+    if (pilihFoto) await tekan(tester, 'Galeri');
   }
 
   testWidgets('layar masuk memperkenalkan aplikasinya, bukan cuma memintanya', (
@@ -103,10 +121,9 @@ void main() {
   ) async {
     await bukaBelumMasuk(tester);
 
-    // Ini layar pertama yang dilihat orang baru. Kalau isinya cuma kolom nomor
-    // HP dan tombol, yang dimintanya adalah kepercayaan tanpa memberi satu pun
-    // alasan untuk itu. Lencana, nama, dan satu kalimat tentang apa yang
-    // dikerjakan aplikasi ini adalah alasan yang paling murah.
+    // Ini layar pertama yang dilihat orang baru. Lencana, nama, dan satu kalimat
+    // tentang apa yang dikerjakan aplikasi ini adalah alasan yang paling murah untuk
+    // mempercayainya.
     expect(find.byType(Image), findsOneWidget);
     expect(find.text('UPNVJ Suruh'), findsOneWidget);
     expect(
@@ -117,293 +134,215 @@ void main() {
 
   testWidgets('kolom nama tidak memajang penghitung hurufnya', (tester) async {
     await bukaBelumMasuk(tester);
-    await tekan(tester, 'Daftar Sekarang');
+    await tekan(tester, 'Daftar dengan KTM');
 
     // Batasnya tetap ditegakkan validator, cuma angkanya yang tidak dipajang.
-    // "0/100" di bawah kolom nama mengabarkan batas yang tidak akan pernah
-    // didekati siapa pun yang sedang mengetik namanya sendiri.
     expect(find.text('0/${BatasMasukan.nama}'), findsNothing);
   });
 
-  testWidgets('yang belum masuk diantar ke layar masuk', (tester) async {
+  testWidgets('yang belum masuk diantar ke layar masuk NIM + password', (
+    tester,
+  ) async {
     await bukaBelumMasuk(tester);
 
     expect(find.text('UPNVJ Suruh'), findsOneWidget);
     expect(
-      find.widgetWithText(TextFormField, 'Nomor WhatsApp / HP'),
+      find.widgetWithText(TextFormField, 'NIM atau Nomor HP'),
       findsOneWidget,
     );
     expect(find.widgetWithText(TextFormField, 'Password'), findsOneWidget);
-    expect(find.text('Lanjut & Kirim OTP'), findsOneWidget);
+    expect(find.text('Masuk'), findsOneWidget);
   });
 
-  testWidgets('nomor yang bentuknya salah ditolak sebelum menyentuh server', (
+  testWidgets('tidak ada kode OTP di layar masuk maupun daftar', (
     tester,
   ) async {
-    final repo = await bukaBelumMasuk(tester);
-
-    await isi(tester, 'Nomor WhatsApp / HP', '12345');
-    await isi(tester, 'Password', passwordUji);
-    await tekan(tester, 'Lanjut & Kirim OTP');
-
-    expect(find.textContaining('diawali 08'), findsOneWidget);
-    // Tidak ada kode yang diminta, jadi tidak ada permintaan yang terkirim.
-    expect(repo.kodeUntuk('12345'), isNull);
-    expect(find.text('Lanjut & Kirim OTP'), findsOneWidget);
-  });
-
-  testWidgets('nomor kosong ditolak', (tester) async {
     await bukaBelumMasuk(tester);
+    expect(find.textContaining('OTP'), findsNothing);
+    expect(find.textContaining('kode'), findsNothing);
 
-    await tekan(tester, 'Lanjut & Kirim OTP');
-
-    expect(find.text('Nomor HP belum diisi'), findsOneWidget);
-  });
-
-  testWidgets('nomor yang benar membawa ke langkah kode', (tester) async {
-    final repo = await bukaBelumMasuk(tester);
-
-    await mulaiMasuk(tester, SeedData.klien.noHp);
-
-    expect(find.byType(TextField), findsOneWidget);
-    expect(find.textContaining(SeedData.klien.noHp), findsOneWidget);
-    expect(repo.kodeUntuk(SeedData.klien.noHp), isNotNull);
+    await tekan(tester, 'Daftar dengan KTM');
+    expect(find.textContaining('OTP'), findsOneWidget);
+    // Satu-satunya penyebutan OTP di layar daftar adalah penegasan bahwa tidak ada.
+    expect(find.text('Untuk dihubungi runner, tanpa kode OTP'), findsOneWidget);
   });
 
   testWidgets(
-    'kode yang benar memasukkan pengguna dan layar masuk ditinggalkan',
+    'identitas yang bentuknya salah ditolak sebelum menyentuh server',
     (tester) async {
       final repo = await bukaBelumMasuk(tester);
 
-      await mulaiMasuk(tester, SeedData.klien.noHp);
-      await isiKode(tester, repo.kodeUntuk(SeedData.klien.noHp)!);
+      await masukLewatLayar(tester, '12345');
+
+      expect(find.textContaining('NIM harus 10 angka'), findsOneWidget);
+      expect(repo.userAktif, isNull);
+    },
+  );
+
+  testWidgets('identitas kosong ditolak', (tester) async {
+    await bukaBelumMasuk(tester);
+
+    await tekan(tester, 'Masuk');
+
+    expect(find.text('NIM atau nomor HP belum diisi'), findsOneWidget);
+    expect(find.text('Password belum diisi'), findsOneWidget);
+  });
+
+  testWidgets(
+    'nomor HP + password yang benar memasukkan pengguna dan layar masuk '
+    'ditinggalkan',
+    (tester) async {
+      final repo = await bukaBelumMasuk(tester);
+
+      await masukLewatLayar(tester, SeedData.klien.noHp);
 
       // Yang memindahkan layar adalah berubahnya sesi, bukan layar yang mendorong
       // dirinya sendiri.
-      expect(find.byType(TextField), findsNothing);
-      expect(find.text('Lanjut & Kirim OTP'), findsNothing);
+      expect(
+        find.widgetWithText(TextFormField, 'NIM atau Nomor HP'),
+        findsNothing,
+      );
       expect(repo.userAktif?.id, SeedData.klien.id);
     },
   );
 
-  testWidgets('kode yang salah menampilkan galat dan tetap di langkah kode', (
-    tester,
-  ) async {
-    final repo = await bukaBelumMasuk(tester);
+  testWidgets(
+    'password yang salah menampilkan galat dan tetap di layar masuk',
+    (tester) async {
+      final repo = await bukaBelumMasuk(tester);
 
-    await mulaiMasuk(tester, SeedData.klien.noHp);
-    final benar = repo.kodeUntuk(SeedData.klien.noHp)!;
-    await isiKode(tester, benar == '000000' ? '111111' : '000000');
-
-    expect(find.text('Nomor, password, atau kode tidak cocok'), findsOneWidget);
-    expect(find.byType(TextField), findsOneWidget);
-    expect(repo.userAktif, isNull);
-  });
-
-  testWidgets('kode yang bentuknya salah ditolak sebelum dikirim', (
-    tester,
-  ) async {
-    final repo = await bukaBelumMasuk(tester);
-
-    await mulaiMasuk(tester, SeedData.klien.noHp);
-    await isiKode(tester, '123');
-    await tekan(tester, 'Verifikasi & Masuk');
-
-    expect(find.text('Kode terdiri dari 6 angka'), findsOneWidget);
-    expect(repo.userAktif, isNull);
-  });
-
-  testWidgets('runner dapat meminta OTP ulang saat kolom kode masih kosong', (
-    tester,
-  ) async {
-    final repo = AuthPenghitungKode();
-    await bukaBelumMasuk(tester, authRepository: repo);
-    await mulaiMasuk(tester, SeedData.runner.noHp);
-    expect(repo.jumlahPermintaan, 1);
-
-    await tekan(tester, 'Kirim Ulang');
-
-    expect(repo.jumlahPermintaan, 2);
-    expect(find.text('Kode belum diisi'), findsNothing);
-    expect(repo.userAktif, isNull);
-    await isiKode(tester, repo.kodeUntuk(SeedData.runner.noHp)!);
-    expect(repo.userAktif?.id, SeedData.runner.id);
-  });
-
-  testWidgets('kirim OTP ulang mengosongkan kode parsial yang sudah diketik', (
-    tester,
-  ) async {
-    final repo = AuthPenghitungKode();
-    await bukaBelumMasuk(tester, authRepository: repo);
-    await mulaiMasuk(tester, SeedData.klien.noHp);
-    await isiKode(tester, '123');
-
-    await tekan(tester, 'Kirim Ulang');
-
-    expect(repo.jumlahPermintaan, 2);
-    expect(
-      tester.widget<TextField>(find.byType(TextField)).controller!.text,
-      isEmpty,
-    );
-    expect(find.text('Kode terdiri dari 6 angka'), findsNothing);
-  });
-
-  testWidgets('ganti nomor mengembalikan ke langkah nomor', (tester) async {
-    await bukaBelumMasuk(tester);
-
-    await mulaiMasuk(tester, SeedData.klien.noHp);
-    await tekan(tester, 'Ubah Nomor');
-
-    expect(find.text('Lanjut & Kirim OTP'), findsOneWidget);
-    expect(find.text('Verifikasi & Masuk'), findsNothing);
-  });
-
-  testWidgets('password yang salah tidak mengirim OTP atau membuka sesi', (
-    tester,
-  ) async {
-    final repo = await bukaBelumMasuk(tester);
-
-    await tester.runAsync(() async {
-      repo.pakaiAkunUji(SeedData.klien);
-      await repo.mintaKode(noHp: SeedData.klien.noHp);
-      await repo.aturPassword(
-        kode: repo.kodeUntuk(SeedData.klien.noHp)!,
-        password: passwordUji,
+      await masukLewatLayar(
+        tester,
+        SeedData.klien.noHp,
+        password: 'salahTotal99',
       );
-      await repo.keluar();
-    });
-    await tester.pump();
 
-    await mulaiMasuk(tester, SeedData.klien.noHp, password: 'salahTotal99');
+      expect(find.text('NIM/nomor HP atau password salah'), findsOneWidget);
+      expect(find.text('Masuk'), findsOneWidget);
+      expect(repo.userAktif, isNull);
+    },
+  );
 
-    // Jawaban langkah pertama tetap generik agar keberadaan akun tidak bocor,
-    // tetapi tidak ada OTP yang dikirim dan sesi tetap kosong.
-    expect(find.text('Verifikasi Kode OTP'), findsOneWidget);
-    expect(repo.kodeUntuk(SeedData.klien.noHp), isNull);
-    expect(repo.userAktif, isNull);
-  });
-
-  testWidgets('langkah kode menawarkan jalan keluar bagi yang belum punya akun', (
+  testWidgets('akun yang masih diverifikasi admin diberi tahu kenapa ditolak', (
     tester,
   ) async {
-    // Minta kode berakhir sama saja untuk nomor yang tidak terdaftar, jadi orang
-    // yang belum punya akun baru tahu di langkah ini. Di sini pula ia harus diberi
-    // jalan keluar, kalau tidak ia terjebak menunggu kode yang tidak akan datang.
-    await bukaBelumMasuk(tester);
+    final repo = await bukaBelumMasuk(tester);
+    await tester.runAsync(
+      () => repo.daftar(
+        nama: 'Sari Utami',
+        nim: nimUji,
+        noHp: '081200000001',
+        password: passwordUji,
+        namaBerkasKtm: 'ktm.png',
+        fotoKtm: fotoUji,
+      ),
+    );
 
-    await mulaiMasuk(tester, '089999999999');
+    await masukLewatLayar(tester, nimUji, password: passwordUji);
 
-    expect(find.text('Verifikasi & Masuk'), findsOneWidget);
-    expect(find.textContaining('Daftar Akun Baru'), findsOneWidget);
+    expect(find.textContaining('diperiksa admin'), findsOneWidget);
+    expect(repo.userAktif, isNull);
   });
 
   group('daftar', () {
-    testWidgets('mendaftar lalu langsung diantar ke langkah kode', (
-      tester,
-    ) async {
+    testWidgets(
+      'mendaftar dengan KTM, menunggu admin 1x24 jam, lalu masuk dengan NIM',
+      (tester) async {
+        final repo = await bukaBelumMasuk(tester);
+
+        await isiFormDaftar(tester);
+        expect(find.bySemanticsLabel('Pratinjau foto KTM'), findsOneWidget);
+        await tekan(tester, 'Kirim Pendaftaran');
+
+        expect(find.text('Pendaftaran Terkirim'), findsOneWidget);
+        expect(find.textContaining('1x24 jam'), findsWidgets);
+        // Belum masuk: akunnya masih menunggu admin.
+        expect(repo.userAktif, isNull);
+
+        repo.setujuiPendaftaran(nimUji);
+        await tekan(tester, 'Kembali ke Halaman Masuk');
+
+        // NIM-nya sudah terisi, tinggal password.
+        final kolom = tester.widget<TextFormField>(
+          find.widgetWithText(TextFormField, 'NIM atau Nomor HP'),
+        );
+        expect(kolom.controller!.text, nimUji);
+        await isi(tester, 'Password', passwordUji);
+        await tekan(tester, 'Masuk');
+
+        expect(repo.userAktif?.nim, nimUji);
+        expect(repo.userAktif?.nama, 'Sari Utami');
+        expect(repo.userAktif?.isRunner, isFalse);
+        expect(repo.userAktif?.isAdmin, isFalse);
+      },
+    );
+
+    testWidgets('tanpa foto KTM ditolak sebelum dikirim', (tester) async {
       final repo = await bukaBelumMasuk(tester);
 
-      await tester.tap(find.text('Daftar Sekarang'));
-      await tester.pumpAndSettle();
-      await isi(tester, 'Nama Lengkap', 'Sari Utami');
-      await isi(tester, 'Nomor WhatsApp / HP', '081200000001');
-      await isi(tester, 'Buat Password', passwordUji);
-      await isi(tester, 'Ulangi Password', passwordUji);
-      await tekan(tester, 'Daftar & Kirim OTP');
+      await isiFormDaftar(tester, pilihFoto: false);
+      await tekan(tester, 'Kirim Pendaftaran');
 
-      // Nomornya tidak perlu diketik ulang untuk minta kode.
-      expect(find.text('Verifikasi & Masuk'), findsOneWidget);
-      expect(repo.kodeUntuk('081200000001'), isNotNull);
+      expect(find.text('Foto KTM belum dipilih'), findsOneWidget);
+      expect(find.text('Pendaftaran Terkirim'), findsNothing);
+      expect(repo.userAktif, isNull);
     });
 
-    testWidgets('akun hasil pendaftaran bisa langsung masuk sebagai klien', (
+    testWidgets('NIM yang bentuknya salah ditolak', (tester) async {
+      await bukaBelumMasuk(tester);
+
+      await isiFormDaftar(tester, nim: '12345');
+      await tekan(tester, 'Kirim Pendaftaran');
+
+      expect(find.textContaining('NIM harus 10 angka'), findsOneWidget);
+      expect(find.text('Pendaftaran Terkirim'), findsNothing);
+    });
+
+    testWidgets('foto yang bukan KTM menampilkan alasan penolakannya', (
       tester,
     ) async {
       final repo = await bukaBelumMasuk(tester);
+      repo.alasanKtmDitolak = 'Foto ini tidak terbaca sebagai KTM UPNVJ.';
 
-      await tester.tap(find.text('Daftar Sekarang'));
-      await tester.pumpAndSettle();
-      await isi(tester, 'Nama Lengkap', 'Sari Utami');
-      await isi(tester, 'Nomor WhatsApp / HP', '081200000001');
-      await isi(tester, 'Buat Password', passwordUji);
-      await isi(tester, 'Ulangi Password', passwordUji);
-      await tekan(tester, 'Daftar & Kirim OTP');
-      await isiKode(tester, repo.kodeUntuk('081200000001')!);
+      await isiFormDaftar(tester);
+      await tekan(tester, 'Kirim Pendaftaran');
 
-      expect(repo.userAktif!.nama, 'Sari Utami');
-      expect(repo.userAktif!.isRunner, isFalse);
-      expect(repo.userAktif!.isAdmin, isFalse);
+      expect(
+        find.text('Foto ini tidak terbaca sebagai KTM UPNVJ.'),
+        findsOneWidget,
+      );
+      expect(find.text('Kirim Pendaftaran'), findsOneWidget);
+    });
+
+    testWidgets('nomor HP milik akun lain ditolak dengan kalimat server', (
+      tester,
+    ) async {
+      await bukaBelumMasuk(tester);
+
+      await isiFormDaftar(tester, noHp: SeedData.klien.noHp);
+      await tekan(tester, 'Kirim Pendaftaran');
+
+      expect(find.textContaining('sudah dipakai akun lain'), findsOneWidget);
     });
 
     testWidgets('nama kosong ditolak', (tester) async {
       await bukaBelumMasuk(tester);
 
-      await tester.tap(find.text('Daftar Sekarang'));
-      await tester.pumpAndSettle();
-      await isi(tester, 'Nomor WhatsApp / HP', '081200000001');
-      await isi(tester, 'Buat Password', passwordUji);
-      await isi(tester, 'Ulangi Password', passwordUji);
-      await tekan(tester, 'Daftar & Kirim OTP');
+      await isiFormDaftar(tester, nama: '');
+      await tekan(tester, 'Kirim Pendaftaran');
 
       expect(find.text('Nama lengkap belum diisi'), findsOneWidget);
     });
 
-    testWidgets('nomor yang sudah terdaftar tidak dibedakan di layar', (
-      tester,
-    ) async {
-      // Dulu layar ini memunculkan "sudah terdaftar", dan kalimat itu adalah cara
-      // memeriksa siapa saja yang punya akun: ketik nomor seseorang, dan layarnya
-      // menyebutkan jawabannya. Sekarang jalannya sama persis dengan nomor baru,
-      // yaitu lanjut ke langkah kode, jadi tidak ada yang bisa disimpulkan dari sini.
-      final repo = await bukaBelumMasuk(tester);
-
-      await tester.tap(find.text('Daftar Sekarang'));
-      await tester.pumpAndSettle();
-      await isi(tester, 'Nama Lengkap', 'Kembar');
-      await isi(tester, 'Nomor WhatsApp / HP', SeedData.klien.noHp);
-      await isi(tester, 'Buat Password', passwordUji);
-      await isi(tester, 'Ulangi Password', passwordUji);
-      await tekan(tester, 'Daftar & Kirim OTP');
-
-      expect(find.textContaining('sudah terdaftar'), findsNothing);
-      expect(find.byType(TextField), findsOneWidget);
-      // Sampai di sini ia belum masuk: kodenya masih harus dibuktikan, dan kode itu
-      // dikirim ke nomornya, bukan ke orang yang mengetiknya.
-      expect(repo.userAktif, isNull);
-    });
-
-    testWidgets('yang nomornya sudah terdaftar masuk ke akunnya sendiri', (
-      tester,
-    ) async {
-      // Sisi lain dari aturan yang sama, dan yang membuatnya tidak sekadar menutup
-      // mulut layar: orang yang lupa bahwa ia sudah punya akun tetap sampai ke
-      // akunnya, dengan nama lamanya, bukan nama yang baru saja ia ketik.
-      final repo = await bukaBelumMasuk(tester);
-
-      await tester.tap(find.text('Daftar Sekarang'));
-      await tester.pumpAndSettle();
-      await isi(tester, 'Nama Lengkap', 'Kembar');
-      await isi(tester, 'Nomor WhatsApp / HP', SeedData.klien.noHp);
-      await isi(tester, 'Buat Password', passwordUji);
-      await isi(tester, 'Ulangi Password', passwordUji);
-      await tekan(tester, 'Daftar & Kirim OTP');
-
-      await isiKode(tester, repo.kodeUntuk(SeedData.klien.noHp)!);
-
-      expect(repo.userAktif?.nama, SeedData.klien.nama);
-    });
-
-    testWidgets('sudah punya akun mengembalikan ke langkah nomor', (
+    testWidgets('sudah punya akun mengembalikan ke langkah masuk', (
       tester,
     ) async {
       await bukaBelumMasuk(tester);
 
-      await tester.tap(find.text('Daftar Sekarang'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Masuk di sini'));
-      await tester.pumpAndSettle();
+      await tekan(tester, 'Daftar dengan KTM');
+      await tekan(tester, 'Masuk di sini');
 
-      expect(find.text('Lanjut & Kirim OTP'), findsOneWidget);
+      expect(find.text('Masuk'), findsOneWidget);
       expect(find.widgetWithText(TextFormField, 'Nama Lengkap'), findsNothing);
     });
   });
@@ -427,7 +366,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Lanjut & Kirim OTP'), findsNothing);
+    expect(
+      find.widgetWithText(TextFormField, 'NIM atau Nomor HP'),
+      findsNothing,
+    );
 
     // Tidak di-await di sini. Timer di dalamnya baru berjalan saat pengujinya
     // memompa frame, jadi menunggunya lebih dulu akan menggantung selamanya.
@@ -438,7 +380,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
 
-    expect(find.text('Lanjut & Kirim OTP'), findsOneWidget);
+    expect(
+      find.widgetWithText(TextFormField, 'NIM atau Nomor HP'),
+      findsOneWidget,
+    );
   });
 
   /// Kalimat yang menjelaskan kenapa orangnya tiba-tiba ada di layar masuk.
@@ -486,19 +431,4 @@ void main() {
 class SesiDitolakYangSudahMenyala extends SesiDitolak {
   @override
   bool build() => true;
-}
-
-class AuthPenghitungKode extends FakeAuthRepository {
-  AuthPenghitungKode() : super.belumMasuk();
-
-  int jumlahPermintaan = 0;
-
-  @override
-  Future<String> masukPassword({
-    required String noHp,
-    required String password,
-  }) {
-    jumlahPermintaan++;
-    return super.masukPassword(noHp: noHp, password: password);
-  }
 }

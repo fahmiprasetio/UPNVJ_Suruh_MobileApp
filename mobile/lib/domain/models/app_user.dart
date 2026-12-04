@@ -13,6 +13,7 @@ class AppUser {
     required this.roles,
     this.alamat,
     this.punyaPassword = false,
+    this.nim,
   });
 
   final String id;
@@ -26,6 +27,15 @@ class AppUser {
   /// passwordnya sendiri tidak pernah ada di sisi aplikasi dalam bentuk apa
   /// pun, apalagi di model ini.
   final bool punyaPassword;
+
+  /// NIM mahasiswa, terisi untuk akun yang mendaftar lewat NIM + foto KTM.
+  /// Null untuk akun lama dan akun admin/runner yang dibuat sebelum aturan itu;
+  /// mereka masuk dengan nomor HP.
+  final String? nim;
+
+  /// Identitas masuk akun ini: NIM kalau ada, nomor HP kalau tidak. Yang dikirim
+  /// ke server saat akun membuktikan dirinya lagi, misal untuk menghapus akun.
+  String get identitasMasuk => nim ?? noHp;
 
   bool get isKlien => roles.contains(UserRole.klien);
   bool get isRunner => roles.contains(UserRole.runner);
@@ -66,6 +76,7 @@ class AppUser {
     Set<UserRole>? roles,
     String? alamat,
     bool? punyaPassword,
+    String? nim,
   }) {
     return AppUser(
       id: id,
@@ -74,6 +85,7 @@ class AppUser {
       roles: roles ?? this.roles,
       alamat: alamat ?? this.alamat,
       punyaPassword: punyaPassword ?? this.punyaPassword,
+      nim: nim ?? this.nim,
     );
   }
 
@@ -85,7 +97,8 @@ class AppUser {
       other.noHp == noHp &&
       setEquals(other.roles, roles) &&
       other.alamat == alamat &&
-      other.punyaPassword == punyaPassword;
+      other.punyaPassword == punyaPassword &&
+      other.nim == nim;
 
   @override
   int get hashCode => Object.hash(
@@ -95,5 +108,6 @@ class AppUser {
     Object.hashAllUnordered(roles),
     alamat,
     punyaPassword,
+    nim,
   );
 }

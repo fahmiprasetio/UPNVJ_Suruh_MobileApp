@@ -6,15 +6,15 @@ import 'galat_api.dart';
 /// soal keadaannya: sedang mengirim atau tidak, dan kalimat galat terakhir kalau gagal.
 ///
 /// Sebelum disatukan di sini, pola ini disalin identik di `MasukScreen` dan
-/// `GantiNomorHpDialog` -- keduanya layar/dialog dua langkah yang validasi form-nya,
-/// menjaga indikator memuat, dan menerjemahkan galat dengan cara yang sama persis.
+/// dialog-dialog akun -- semuanya memvalidasi form, menjaga indikator memuat, dan
+/// menerjemahkan galat dengan cara yang sama persis.
 mixin TindakanTerkelola<T extends StatefulWidget> on State<T> {
   bool sedangMengirim = false;
   String? galatTindakan;
 
   /// [formKey] divalidasi lebih dulu; kalau tidak lolos, [tindakan] tidak pernah
-  /// dijalankan sama sekali. Aksi yang memakai data dari langkah sebelumnya,
-  /// seperti kirim ulang OTP, dapat melewati validasi form langkah saat ini.
+  /// dijalankan sama sekali. Aksi yang memakai data dari langkah sebelumnya
+  /// dapat melewati validasi form langkah saat ini lewat [validasiForm].
   ///
   /// Semua penanganan galat lewat sini supaya tidak ada satu pun jalur yang lupa
   /// mematikan keadaan memuat. Tombol yang tinggal berputar selamanya setelah

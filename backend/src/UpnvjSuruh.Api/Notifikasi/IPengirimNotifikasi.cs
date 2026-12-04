@@ -35,11 +35,10 @@ public interface IPengirimNotifikasi
 /// Pengirim notifikasi untuk masa pengembangan: pesannya ditulis ke log, bukan dikirim ke
 /// mana pun.
 ///
-/// Sepadan dengan <c>PengirimOtpLog</c>, dan ada alasan yang sama: memilih penyedia adalah
-/// keputusan di luar kode, sementara seluruh sisa jalurnya -- siapa yang dikirimi, kalimat
-/// apa, dan kapan -- bisa dibangun dan diuji tanpa menunggu keputusan itu. Bedanya, yang
-/// bocor lewat log di sini cuma satu kalimat pemberitahuan, bukan kunci masuk akun, jadi ia
-/// tidak berbahaya seperti OTP yang tertulis di log.
+/// Alasannya: menyiapkan kredensial penyedia adalah urusan di luar kode, sementara seluruh
+/// sisa jalurnya -- siapa yang dikirimi, kalimat apa, dan kapan -- bisa dibangun dan diuji
+/// tanpa menunggu itu. Yang tertulis di log cuma satu kalimat pemberitahuan, bukan kunci
+/// masuk akun, jadi tidak berbahaya.
 ///
 /// Tetap hanya didaftarkan di Development. Bukan karena bahaya, melainkan karena produksi
 /// yang berjalan dengan pengirim ini akan terlihat sehat sepenuhnya sambil tidak pernah
