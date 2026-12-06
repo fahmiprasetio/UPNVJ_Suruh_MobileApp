@@ -230,3 +230,14 @@ public record TangguhkanAkunRequest
     [MaxLength(BatasMasukan.Deskripsi)]
     public string Alasan { get; init; } = string.Empty;
 }
+
+/// <summary>
+/// Satu batang ringkasan: berapa order yang sedang berstatus ini.
+/// </summary>
+/// <remarks>
+/// Status dikirim sebagai nama enum, sama seperti seluruh API ini. Status yang tidak punya
+/// order tidak disertakan: batang setinggi nol tidak memberi tahu apa pun kecuali bahwa
+/// status itu tidak pernah dipakai, dan diagram yang penuh batang kosong lebih sulit dibaca
+/// daripada diagram yang hanya menyebut yang ada.
+/// </remarks>
+public record RingkasanStatusOrderResponse(OrderStatus Status, int Jumlah);

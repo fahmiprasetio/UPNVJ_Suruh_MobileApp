@@ -2,12 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { useSesi } from '../auth/sesi';
-import { daftarOrder } from '../inti/api_admin';
-import { formatRupiah, formatWaktuRelatif, labelLayanan } from '../inti/format';
+import { daftarOrder, ringkasanStatusOrder } from '../inti/api_admin';
+import { formatRupiah, formatWaktuRelatif, labelLayanan, labelStatus } from '../inti/format';
 import { gunakanMuat } from '../inti/gunakan_muat';
-import type { Order, StatusOrder } from '../inti/tipe';
+import type { Order, RingkasanStatusOrder, StatusOrder } from '../inti/tipe';
 import { Kosong, KotakGalat, Memuat } from '../komponen/keadaan';
-import { LencanaJalur, LencanaStatus } from '../komponen/lencana';
+import { LencanaJalur, LencanaStatus, nadaStatus } from '../komponen/lencana';
 
 /**
  * Pantauan order: seluruh order yang ada di sistem, disaring statusnya.
@@ -56,12 +56,32 @@ export function HalamanPantauanOrder() {
 
   const { data, memuat, galat, muatUlang } = gunakanMuat(ambil, { segarkanBerkala: true });
 
+  // Diagram memakai ringkasan sendiri, bukan baris yang sedang tampil: tabel di bawah
+  // dipotong per halaman dan bisa sedang disaring, sedangkan diagram menjawab pertanyaan
+  // lain — dari seluruh order yang ada, berapa yang selesai, berapa yang batal.
+  const ambilRingkasan = useCallback(
+    (sinyal: AbortSignal) => ringkasanStatusOrder(api, sinyal),
+    [api],
+  );
+  const {
+    data: ringkasan,
+    galat: galatRingkasan,
+    muatUlang: muatUlangRingkasan,
+  } = gunakanMuat(ambilRingkasan, { segarkanBerkala: true });
+
   // Jaring penyegar tambahan, bukan pengganti `segarkanBerkala` di atas. Begitu ada order
   // yang berubah, dashboard ini biasanya tahu dalam hitungan detik, bukan menunggu sampai
   // lima belas detik habis; kalau sambungan hub-nya putus untuk suatu sebab (jaringan
   // kampus yang goyah, tab yang lama tidak difokuskan), pengambilan berkala tadi tetap
   // menjaga layar ini tidak basi selamanya.
-  useEffect(() => hub.onPerubahan(muatUlang), [hub, muatUlang]);
+  useEffect(
+    () =>
+      hub.onPerubahan(() => {
+        muatUlang();
+        muatUlangRingkasan();
+      }),
+    [hub, muatUlang, muatUlangRingkasan],
+  );
 
   const labelPenyaringAktif = penyaringStatus.find((p) => p.nilai === status)?.label;
 
@@ -77,6 +97,11 @@ export function HalamanPantauanOrder() {
           </p>
         )}
       </header>
+
+      {galatRingkasan !== null && (
+        <KotakGalat galat={galatRingkasan} cobaLagi={muatUlangRingkasan} />
+      )}
+      {ringkasan !== null && <DiagramStatusOrder ringkasan={ringkasan} />}
 
       <div className="pantauan__penyaring" role="group" aria-label="Saring menurut status">
         {penyaringStatus.map((penyaring) => (
@@ -187,6 +212,49 @@ export function HalamanPantauanOrder() {
         </>
       )}
     </section>
+  );
+}
+
+/**
+ * Sebaran order menurut status, sebagai diagram batang mendatar.
+ *
+ * Sengaja bukan pustaka grafik: yang dibutuhkan cuma satu deret angka dari server, dan satu
+ * batang per status. Menambahkan dependensi grafik untuk ini berarti membawa ratusan kilobyte
+ * dan satu cara baru menggambar grafik yang harus dipelajari orang berikutnya.
+ *
+ * Warnanya mengikuti nada yang sama dengan lencana status, bukan warna bebas pilihan sendiri.
+ */
+function DiagramStatusOrder({ ringkasan }: { ringkasan: RingkasanStatusOrder[] }) {
+  if (ringkasan.length === 0) return null;
+
+  const terbesar = Math.max(...ringkasan.map((b) => b.jumlah), 1);
+  const total = ringkasan.reduce((jumlah, b) => jumlah + b.jumlah, 0);
+
+  return (
+    <figure className="grafik" aria-labelledby="judul-grafik-status">
+      <figcaption className="grafik__judul" id="judul-grafik-status">
+        Sebaran Status Order
+      </figcaption>
+      <p className="grafik__catatan">
+        {total} order, dihitung dari seluruh order, tidak mengikuti penyaring di bawah.
+      </p>
+
+      <ul className="grafik__daftar">
+        {ringkasan.map(({ status, jumlah }) => (
+          <li key={status} className="grafik__baris">
+            <span className="grafik__label">{labelStatus(status)}</span>
+            <span className="grafik__lintasan">
+              <span
+                className={'grafik__batang grafik__batang--' + nadaStatus(status)}
+                style={{ width: `${(jumlah / terbesar) * 100}%` }}
+                title={`${labelStatus(status)}: ${jumlah} order`}
+              />
+            </span>
+            <span className="grafik__angka">{jumlah}</span>
+          </li>
+        ))}
+      </ul>
+    </figure>
   );
 }
 

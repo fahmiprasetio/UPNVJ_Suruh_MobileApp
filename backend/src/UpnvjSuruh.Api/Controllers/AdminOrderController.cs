@@ -160,6 +160,35 @@ public class AdminOrderController(
     }
 
     /// <summary>
+    /// Berapa order yang sedang berada di setiap status, untuk diagram di dashboard.
+    /// </summary>
+    /// <remarks>
+    /// Dihitung di basis data dari SELURUH order, bukan dari baris yang sedang tampil. Daftar
+    /// di layar dipotong per halaman dan bisa sedang disaring statusnya; diagram ini menjawab
+    /// pertanyaan yang berbeda: "dari semua order yang ada, berapa yang selesai, berapa yang
+    /// batal". Menghitungnya dari halaman yang terlihat akan membuat angkanya berubah setiap
+    /// kali admin mengganti penyaring, padahal keadaannya tidak berubah.
+    /// </remarks>
+    [HttpGet("ringkasan-status")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<RingkasanStatusOrderResponse>>> RingkasanStatus(
+        CancellationToken batal)
+    {
+        var jumlah = await db.Orders
+            .GroupBy(o => o.Status)
+            .Select(g => new { Status = g.Key, Jumlah = g.Count() })
+            .ToListAsync(batal);
+
+        // Diurutkan menurut nilai enum, yaitu urutan perjalanan sebuah order, bukan menurut
+        // jumlahnya. Urutan yang berubah mengikuti angkanya membuat admin sulit menemukan
+        // status yang sama di dua kali buka.
+        return Ok(jumlah
+            .OrderBy(j => j.Status)
+            .Select(j => new RingkasanStatusOrderResponse(j.Status, j.Jumlah))
+            .ToList());
+    }
+
+    /// <summary>
     /// Membatalkan order yang sudah dibayar, sekaligus mencatat pengembalian dananya.
     /// </summary>
     /// <remarks>

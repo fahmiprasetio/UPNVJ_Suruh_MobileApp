@@ -15,6 +15,7 @@ import type {
   PerubahanStatusOrder,
   Pesan,
   RekapPayout,
+  RingkasanStatusOrder,
   RincianPayout,
   StatusOrder,
   StatusVerifikasi,
@@ -85,6 +86,20 @@ export function daftarOrder(
     },
     sinyal,
   });
+}
+
+/**
+ * Jumlah order per status, dari seluruh order yang ada.
+ *
+ * Terpisah dari [daftarOrder] karena daftar itu terpotong per halaman dan bisa sedang
+ * disaring. Angka yang dihitung dari halaman yang terlihat akan berubah setiap penyaring
+ * diganti, padahal keadaannya sama.
+ */
+export function ringkasanStatusOrder(
+  api: KlienApi,
+  sinyal?: AbortSignal,
+): Promise<RingkasanStatusOrder[]> {
+  return api.minta<RingkasanStatusOrder[]>('/api/admin/orders/ringkasan-status', { sinyal });
 }
 
 export function ambilOrder(api: KlienApi, id: string, sinyal?: AbortSignal): Promise<Order> {

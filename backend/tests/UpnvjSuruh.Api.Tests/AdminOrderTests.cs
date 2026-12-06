@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using UpnvjSuruh.Api.Auth;
@@ -66,6 +69,20 @@ public class AdminOrderTests(DatabaseApiFactory pabrik) : IClassFixture<Database
     private static Task<HalamanResponse<OrderResponse>?> DaftarAsync(HttpClient admin, string kueri) =>
         admin.GetFromJsonAsync<HalamanResponse<OrderResponse>>($"/api/admin/orders?{kueri}");
 
+    // API mengirim enum sebagai nama; opsi bawaan `GetFromJsonAsync` membaca enum sebagai
+    // angka, jadi pembacaannya diberi pengubah yang sama dengan yang dipasang server.
+    private static readonly JsonSerializerOptions OpsiEnum = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    private static async Task<Dictionary<OrderStatus, int>> RingkasanAsync(HttpClient admin)
+    {
+        var baris = await admin.GetFromJsonAsync<List<RingkasanStatusOrderResponse>>(
+            "/api/admin/orders/ringkasan-status", OpsiEnum);
+        return baris!.ToDictionary(b => b.Status, b => b.Jumlah);
+    }
+
     // --- Penjagaan ---
 
     [Fact]
@@ -91,6 +108,59 @@ public class AdminOrderTests(DatabaseApiFactory pabrik) : IClassFixture<Database
     }
 
     // --- Daftar pemantauan ---
+
+    [Fact]
+    public async Task RingkasanStatusMenghitungOrderMenurutStatusnya()
+    {
+        var klien = await AkunAsync(UserRole.Klien);
+        var admin = await AkunAsync(UserRole.Admin);
+
+        // Selisih, bukan angka mutlak: basis data kelas ini dipakai bersama tes lain, jadi
+        // order dari tes sebelumnya sudah ikut terhitung dan angka yang dipatok mati akan
+        // gagal hanya karena urutan jalan tes berubah.
+        var sebelum = await RingkasanAsync(admin);
+
+        var selesai = await PermintaanJalurBAsync(klien);
+        var batal = await PermintaanJalurBAsync(klien);
+
+        using (var lingkup = pabrik.Services.CreateScope())
+        {
+            var db = lingkup.ServiceProvider.GetRequiredService<AppDbContext>();
+            (await db.Orders.SingleAsync(o => o.Id == selesai.Id)).Status = OrderStatus.Selesai;
+            (await db.Orders.SingleAsync(o => o.Id == batal.Id)).Status = OrderStatus.Batal;
+            await db.SaveChangesAsync();
+        }
+
+        var sesudah = await RingkasanAsync(admin);
+
+        Assert.Equal(
+            sebelum.GetValueOrDefault(OrderStatus.Selesai) + 1,
+            sesudah.GetValueOrDefault(OrderStatus.Selesai));
+        Assert.Equal(
+            sebelum.GetValueOrDefault(OrderStatus.Batal) + 1,
+            sesudah.GetValueOrDefault(OrderStatus.Batal));
+    }
+
+    [Fact]
+    public async Task RingkasanStatusTidakMenyertakanStatusTanpaOrder()
+    {
+        var admin = await AkunAsync(UserRole.Admin);
+
+        var baris = await admin.GetFromJsonAsync<List<RingkasanStatusOrderResponse>>(
+            "/api/admin/orders/ringkasan-status", OpsiEnum);
+
+        Assert.All(baris!, b => Assert.True(b.Jumlah > 0));
+    }
+
+    [Fact]
+    public async Task RingkasanStatusTertutupUntukBukanAdmin()
+    {
+        var bukanAdmin = await AkunAsync(UserRole.Klien);
+
+        var jawaban = await bukanAdmin.GetAsync("/api/admin/orders/ringkasan-status");
+
+        Assert.Equal(HttpStatusCode.Forbidden, jawaban.StatusCode);
+    }
 
     [Fact]
     public async Task PermintaanJalurBMunculDiDaftarAdmin()

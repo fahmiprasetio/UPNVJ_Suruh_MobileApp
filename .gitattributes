@@ -1,0 +1,8 @@
+# Flutter generates the platform plugin registrants with LF line endings.
+# With core.autocrlf=true on Windows, a worktree copy that is LF while Git
+# expects CRLF shows up as modified after every `flutter pub get` even though
+# the diff is empty. Pin these generated files to LF so the worktree matches
+# what Flutter writes on every machine.
+mobile/linux/flutter/** text eol=lf
+mobile/macos/Flutter/** text eol=lf
+mobile/windows/flutter/** text eol=lf

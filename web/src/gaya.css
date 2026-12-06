@@ -1843,3 +1843,98 @@ select:focus {
   border-color: var(--bahaya);
   color: var(--bahaya-teks);
 }
+
+/* ==========================================================================
+   SEBARAN STATUS ORDER (diagram batang)
+   ========================================================================== */
+
+.grafik {
+  margin: 0 0 calc(var(--jeda) * 2.5);
+  padding: calc(var(--jeda) * 2);
+  background: var(--kartu);
+  border: 1px solid var(--garis);
+  border-radius: var(--lengkung-lg);
+  box-shadow: var(--bayang-kartu);
+}
+
+.grafik__judul {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--tinta);
+}
+
+.grafik__catatan {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--tinta-samar);
+}
+
+.grafik__daftar {
+  list-style: none;
+  margin: calc(var(--jeda) * 2) 0 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.grafik__baris {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: 12px;
+}
+
+.grafik__label {
+  font-size: 13px;
+  color: var(--tinta-samar);
+}
+
+.grafik__lintasan {
+  height: 14px;
+  background: var(--wadah);
+  border-radius: var(--lengkung-pil);
+  overflow: hidden;
+}
+
+.grafik__batang {
+  display: block;
+  height: 100%;
+  border-radius: var(--lengkung-pil);
+  transition: width 240ms ease;
+}
+
+.grafik__batang--utang {
+  background: var(--bahaya);
+}
+
+.grafik__batang--proses {
+  background: var(--peringatan);
+}
+
+.grafik__batang--jalan {
+  background: var(--aksen-utama);
+}
+
+.grafik__batang--selesai {
+  background: var(--sukses);
+}
+
+.grafik__batang--akhir {
+  background: var(--tinta-redup);
+}
+
+.grafik__angka {
+  text-align: right;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--tinta);
+}
+
+@media (max-width: 640px) {
+  .grafik__baris {
+    grid-template-columns: 104px minmax(0, 1fr) 36px;
+    gap: 8px;
+  }
+}

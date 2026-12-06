@@ -36,6 +36,12 @@ export type StatusOrder =
   | 'Selesai'
   | 'Batal';
 
+/** Satu batang sebaran order menurut status, dari `RingkasanStatusOrderResponse`. */
+export interface RingkasanStatusOrder {
+  status: StatusOrder;
+  jumlah: number;
+}
+
 export type StatusPenawaran =
   | 'Pending'
   | 'Disetujui'
