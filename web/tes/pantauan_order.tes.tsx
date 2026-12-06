@@ -5,7 +5,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { PenyediaSesi } from '../src/auth/sesi';
 import { HalamanPantauanOrder } from '../src/halaman/pantauan_order';
 import { KlienApi } from '../src/inti/klien_api';
-import type { Halaman, Order, RingkasanStatusOrder } from '../src/inti/tipe';
+import type {
+  Halaman,
+  Order,
+  RingkasanBulananOrder,
+  RingkasanStatusOrder,
+} from '../src/inti/tipe';
 import { buatKendaliHub, buatTiruanHub } from './dukungan_hub';
 
 function order(ubah: Partial<Order> = {}): Order {
@@ -68,6 +73,7 @@ function pasang(
   total = isi.length,
   buatHub = buatTiruanHub,
   ringkasan: RingkasanStatusOrder[] = [],
+  bulanan: RingkasanBulananOrder[] = [],
 ) {
   const halaman: Halaman<Order> = {
     isi,
@@ -77,16 +83,15 @@ function pasang(
     totalHalaman: Math.max(Math.ceil(total / 20), 1),
   };
 
-  // Satu tiruan fetch, dua endpoint. Diagram dan tabel dimuat bersamaan; tanpa membedakan
-  // alamatnya, keduanya akan menerima bentuk jawaban yang sama dan tes ini menguji tiruan
-  // yang salah.
-  const ambil = vi.fn((url: string) =>
-    Promise.resolve(
-      String(url).includes('/api/admin/orders/ringkasan-status')
-        ? jawabanJson(ringkasan)
-        : jawabanJson(halaman),
-    ),
-  );
+  // Satu tiruan fetch, tiga endpoint. Kedua diagram dan tabel dimuat bersamaan; tanpa
+  // membedakan alamatnya, semuanya akan menerima bentuk jawaban yang sama dan tes ini
+  // menguji tiruan yang salah.
+  const ambil = vi.fn((url: string) => {
+    const alamat = String(url);
+    if (alamat.includes('/ringkasan-status')) return Promise.resolve(jawabanJson(ringkasan));
+    if (alamat.includes('/ringkasan-bulanan')) return Promise.resolve(jawabanJson(bulanan));
+    return Promise.resolve(jawabanJson(halaman));
+  });
 
   const buatKlien = (bacaToken: () => string | null) =>
     new KlienApi(bacaToken, 'http://uji', ambil as unknown as typeof fetch);
@@ -106,12 +111,16 @@ function pasang(
 function panggilanDaftar(ambil: ReturnType<typeof vi.fn>) {
   return ambil.mock.calls.filter(
     ([url]) =>
-      String(url).includes('/api/admin/orders') && !String(url).includes('/ringkasan-status'),
+      String(url).includes('/api/admin/orders') && !String(url).includes('/ringkasan-'),
   );
 }
 
 function panggilanRingkasan(ambil: ReturnType<typeof vi.fn>) {
   return ambil.mock.calls.filter(([url]) => String(url).includes('/ringkasan-status'));
+}
+
+function panggilanBulanan(ambil: ReturnType<typeof vi.fn>) {
+  return ambil.mock.calls.filter(([url]) => String(url).includes('/ringkasan-bulanan'));
 }
 
 describe('HalamanPantauanOrder', () => {
@@ -235,11 +244,10 @@ describe('HalamanPantauanOrder', () => {
    * yang batal" sekaligus. Tabel di bawahnya cuma memuat satu halaman dan bisa tersaring,
    * jadi angkanya harus datang dari ringkasan server, bukan dihitung dari baris yang tampil.
    */
-  it('menampilkan sebaran order menurut status dari ringkasan server', async () => {
+  it('menampilkan sebaran order menurut status sebagai diagram lingkaran', async () => {
     pasang([order()], 1, buatTiruanHub, [
-      { status: 'Selesai', jumlah: 7 },
-      { status: 'Batal', jumlah: 2 },
-      { status: 'Dikerjakan', jumlah: 3 },
+      { status: 'Selesai', jumlah: 3 },
+      { status: 'Batal', jumlah: 1 },
     ]);
 
     const grafik = (await screen.findByText('Sebaran Status Order')).closest('figure');
@@ -247,29 +255,87 @@ describe('HalamanPantauanOrder', () => {
 
     expect(
       within(grafik as HTMLElement).getByText(
-        '12 order, dihitung dari seluruh order, tidak mengikuti penyaring di bawah.',
+        '4 order, dihitung dari seluruh order, tidak mengikuti penyaring di bawah.',
       ),
     ).toBeInTheDocument();
 
-    for (const [label, jumlah] of [
-      ['Selesai', '7'],
-      ['Batal', '2'],
-      ['Dikerjakan', '3'],
-    ] as const) {
-      const baris = within(grafik as HTMLElement).getByText(label).closest('li');
-      expect(baris).not.toBeNull();
-      expect(within(baris as HTMLElement).getByText(jumlah)).toBeInTheDocument();
+    // Legenda menyebut setiap status yang ada, sekalipun potongannya terlalu tipis untuk
+    // diberi tulisan sendiri.
+    expect(within(grafik as HTMLElement).getByText('Selesai')).toBeInTheDocument();
+    expect(within(grafik as HTMLElement).getByText('Batal')).toBeInTheDocument();
+
+    // Persentase dan jumlahnya baru muncul saat potongannya disentuh.
+    const irisan = (grafik as HTMLElement).querySelectorAll('.grafik-pie__irisan');
+    expect(irisan).toHaveLength(2);
+
+    fireEvent.mouseMove(irisan[0] as Element, { clientX: 40, clientY: 40 });
+
+    expect(within(grafik as HTMLElement).getByText('75% (3 order)')).toBeInTheDocument();
+  });
+
+  it('menampilkan tren order per bulan dan rincian status pada titik yang disentuh', async () => {
+    const bulanan: RingkasanBulananOrder[] = [
+      { bulan: '2026-10', total: 0, perStatus: [] },
+      {
+        bulan: '2026-11',
+        total: 4,
+        perStatus: [
+          { status: 'Selesai', jumlah: 3 },
+          { status: 'Batal', jumlah: 1 },
+        ],
+      },
+      { bulan: '2026-12', total: 1, perStatus: [{ status: 'Dikerjakan', jumlah: 1 }] },
+    ];
+    pasang([order()], 1, buatTiruanHub, [], bulanan);
+
+    const grafik = (await screen.findByText('Order per Bulan')).closest('figure');
+    expect(grafik).not.toBeNull();
+
+    expect(
+      within(grafik as HTMLElement).getByText(
+        '3 bulan terakhir, termasuk bulan tanpa order. Arahkan kursor ke titik untuk rincian statusnya.',
+      ),
+    ).toBeInTheDocument();
+
+    // Bulan tanpa order tetap punya titik dan labelnya sendiri.
+    for (const label of ['Okt', 'Nov', 'Des']) {
+      expect(within(grafik as HTMLElement).getByText(label)).toBeInTheDocument();
     }
+
+    const titik = within(grafik as HTMLElement)
+      .getByText('Nov')
+      .closest('g')
+      ?.querySelector('.grafik-garis__sasaran');
+    expect(titik).not.toBeNull();
+
+    fireEvent.mouseMove(titik as Element, { clientX: 60, clientY: 60 });
+
+    expect(
+      within(grafik as HTMLElement).getByText('November 2026 — 4 order'),
+    ).toBeInTheDocument();
+    expect(within(grafik as HTMLElement).getByText('Selesai = 3')).toBeInTheDocument();
+    expect(within(grafik as HTMLElement).getByText('Batal = 1')).toBeInTheDocument();
   });
 
   it('grafik ikut disegarkan begitu hub mengabarkan perubahan', async () => {
     const { hub, picu } = buatKendaliHub();
-    const ambil = pasang([order()], 1, () => hub, [{ status: 'Selesai', jumlah: 1 }]);
+    const ambil = pasang(
+      [order()],
+      1,
+      () => hub,
+      [{ status: 'Selesai', jumlah: 1 }],
+      [{ bulan: '2026-12', total: 1, perStatus: [{ status: 'Selesai', jumlah: 1 }] }],
+    );
     await screen.findByText('Sebaran Status Order');
+    await screen.findByText('Order per Bulan');
 
-    const sebelum = panggilanRingkasan(ambil).length;
+    const ringkasanSebelum = panggilanRingkasan(ambil).length;
+    const bulananSebelum = panggilanBulanan(ambil).length;
     act(() => picu());
 
-    await waitFor(() => expect(panggilanRingkasan(ambil)).toHaveLength(sebelum + 1));
+    await waitFor(() => {
+      expect(panggilanRingkasan(ambil)).toHaveLength(ringkasanSebelum + 1);
+      expect(panggilanBulanan(ambil)).toHaveLength(bulananSebelum + 1);
+    });
   });
 });

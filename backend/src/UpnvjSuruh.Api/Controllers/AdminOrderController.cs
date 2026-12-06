@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using System.Globalization;
 using UpnvjSuruh.Api.Auth;
 using UpnvjSuruh.Api.Contracts;
 using UpnvjSuruh.Api.Data;
@@ -186,6 +187,66 @@ public class AdminOrderController(
             .OrderBy(j => j.Status)
             .Select(j => new RingkasanStatusOrderResponse(j.Status, j.Jumlah))
             .ToList());
+    }
+
+    /// <summary>
+    /// Berapa order yang masuk pada setiap bulan, untuk diagram tren di dashboard.
+    /// </summary>
+    /// <remarks>
+    /// Sama seperti <see cref="RingkasanStatus"/>, dihitung dari seluruh order dan bukan dari
+    /// baris yang sedang tampil, supaya angkanya tidak berubah saat penyaring diganti.
+    ///
+    /// Bulan yang tidak punya order tetap dikirim dengan total nol. Itu bukan pemborosan:
+    /// tanpa bulan kosong, garis tren akan melompat dari Maret ke Juni seolah tidak ada
+    /// waktu di antaranya, dan sumbu-x yang bolong justru menyembunyikan bulan-bulan sepi
+    /// yang biasanya sedang ingin dilihat admin.
+    ///
+    /// Bulan dihitung dalam UTC, sama dengan seluruh waktu yang disimpan basis data ini.
+    /// Order yang masuk beberapa jam setelah tengah malam WIB bisa jatuh ke bulan UTC
+    /// sebelumnya; itu batas yang diterima selama seluruh sistem memakai satu acuan waktu.
+    /// </remarks>
+    [HttpGet("ringkasan-bulanan")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<RingkasanBulananOrderResponse>>> RingkasanBulanan(
+        [FromQuery] PermintaanRingkasanBulanan permintaan,
+        CancellationToken batal)
+    {
+        var sekarang = DateTime.UtcNow;
+        var bulanIni = new DateTime(sekarang.Year, sekarang.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+        var mulai = bulanIni.AddMonths(-(permintaan.Bulan - 1));
+
+        var hitungan = await db.Orders
+            .Where(o => o.CreatedAt >= mulai)
+            .GroupBy(o => new { o.Status, o.CreatedAt.Year, o.CreatedAt.Month })
+            .Select(g => new
+            {
+                g.Key.Status,
+                g.Key.Year,
+                g.Key.Month,
+                Jumlah = g.Count(),
+            })
+            .ToListAsync(batal);
+
+        // Bulan dibuat dari rentang yang diminta, bukan dari hasil GroupBy, supaya bulan
+        // tanpa order tetap muncul dalam urutan yang benar.
+        var hasil = Enumerable.Range(0, permintaan.Bulan)
+            .Select(i => mulai.AddMonths(i))
+            .Select(bulan =>
+            {
+                var perStatus = hitungan
+                    .Where(h => h.Year == bulan.Year && h.Month == bulan.Month)
+                    .OrderBy(h => h.Status)
+                    .Select(h => new RingkasanStatusOrderResponse(h.Status, h.Jumlah))
+                    .ToList();
+
+                return new RingkasanBulananOrderResponse(
+                    bulan.ToString("yyyy-MM", CultureInfo.InvariantCulture),
+                    perStatus.Sum(s => s.Jumlah),
+                    perStatus);
+            })
+            .ToList();
+
+        return Ok(hasil);
     }
 
     /// <summary>

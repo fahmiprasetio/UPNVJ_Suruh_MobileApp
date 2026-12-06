@@ -1845,11 +1845,19 @@ select:focus {
 }
 
 /* ==========================================================================
-   SEBARAN STATUS ORDER (diagram batang)
+   DIAGRAM DASHBOARD (sebaran status dan tren bulanan)
    ========================================================================== */
 
+.grafik-pasangan {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 16px;
+  margin-bottom: calc(var(--jeda) * 2.5);
+}
+
 .grafik {
-  margin: 0 0 calc(var(--jeda) * 2.5);
+  position: relative;
+  margin: 0;
   padding: calc(var(--jeda) * 2);
   background: var(--kartu);
   border: 1px solid var(--garis);
@@ -1870,71 +1878,185 @@ select:focus {
   color: var(--tinta-samar);
 }
 
-.grafik__daftar {
-  list-style: none;
+.grafik__kosong {
   margin: calc(var(--jeda) * 2) 0 0;
+  font-size: 13px;
+  color: var(--tinta-redup);
+}
+
+/* --- Lingkaran sebaran status --- */
+
+.grafik-pie {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-top: calc(var(--jeda) * 2);
+}
+
+.grafik-pie__gambar {
+  flex: 0 0 164px;
+  width: 164px;
+  height: auto;
+}
+
+.grafik-pie__irisan {
+  stroke: var(--kartu);
+  stroke-width: 2;
+  cursor: pointer;
+  transition: opacity 140ms ease;
+}
+
+.grafik-pie__irisan:hover {
+  opacity: 0.78;
+}
+
+.grafik-pie__irisan--utang,
+.grafik-pie__contoh--utang {
+  fill: var(--bahaya);
+  background: var(--bahaya);
+}
+
+.grafik-pie__irisan--proses,
+.grafik-pie__contoh--proses {
+  fill: var(--peringatan);
+  background: var(--peringatan);
+}
+
+.grafik-pie__irisan--jalan,
+.grafik-pie__contoh--jalan {
+  fill: var(--aksen-utama);
+  background: var(--aksen-utama);
+}
+
+.grafik-pie__irisan--selesai,
+.grafik-pie__contoh--selesai {
+  fill: var(--sukses);
+  background: var(--sukses);
+}
+
+.grafik-pie__irisan--akhir,
+.grafik-pie__contoh--akhir {
+  fill: var(--tinta-redup);
+  background: var(--tinta-redup);
+}
+
+.grafik-pie__legenda {
+  flex: 1 1 120px;
+  list-style: none;
+  margin: 0;
   padding: 0;
   display: grid;
-  gap: 10px;
+  gap: 6px;
 }
 
-.grafik__baris {
-  display: grid;
-  grid-template-columns: 150px minmax(0, 1fr) 48px;
+.grafik-pie__legenda li {
+  display: flex;
   align-items: center;
-  gap: 12px;
-}
-
-.grafik__label {
+  gap: 8px;
   font-size: 13px;
   color: var(--tinta-samar);
 }
 
-.grafik__lintasan {
-  height: 14px;
-  background: var(--wadah);
-  border-radius: var(--lengkung-pil);
-  overflow: hidden;
+.grafik-pie__contoh {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
 }
 
-.grafik__batang {
+/* --- Garis tren bulanan --- */
+
+.grafik-garis {
   display: block;
-  height: 100%;
-  border-radius: var(--lengkung-pil);
-  transition: width 240ms ease;
+  width: 100%;
+  height: auto;
+  margin-top: calc(var(--jeda) * 1.5);
 }
 
-.grafik__batang--utang {
-  background: var(--bahaya);
+.grafik-garis__kisi {
+  stroke: var(--garis);
+  stroke-width: 1;
 }
 
-.grafik__batang--proses {
-  background: var(--peringatan);
+.grafik-garis__sumbu {
+  fill: var(--tinta-redup);
+  font-size: 10px;
 }
 
-.grafik__batang--jalan {
-  background: var(--aksen-utama);
+.grafik-garis__area {
+  fill: var(--aksen-latar);
+  stroke: none;
 }
 
-.grafik__batang--selesai {
-  background: var(--sukses);
+.grafik-garis__garis {
+  fill: none;
+  stroke: var(--aksen-utama);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
 }
 
-.grafik__batang--akhir {
-  background: var(--tinta-redup);
+.grafik-garis__titik {
+  fill: var(--kartu);
+  stroke: var(--aksen-utama);
+  stroke-width: 2;
+  pointer-events: none;
+  transition: stroke-width 140ms ease;
 }
 
-.grafik__angka {
-  text-align: right;
-  font-size: 13px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+/* Sasaran sentuh transparan yang lebih besar dari titiknya. `fill: transparent`
+   tetap menerima kursor, berbeda dengan `none`. */
+.grafik-garis__sasaran {
+  fill: transparent;
+  cursor: pointer;
+}
+
+.grafik-garis__sasaran:hover + .grafik-garis__titik {
+  stroke-width: 3.5;
+}
+
+/* --- Keterangan saat disentuh --- */
+
+.grafik__petunjuk {
+  position: absolute;
+  z-index: 3;
+  display: grid;
+  gap: 2px;
+  max-width: 220px;
+  padding: 8px 10px;
+  background: var(--kartu);
+  border: 1px solid var(--garis-tegas);
+  border-radius: var(--lengkung-sm);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--tinta-samar);
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translate(14px, -50%);
+}
+
+.grafik__petunjuk strong {
   color: var(--tinta);
+  font-size: 12px;
+  font-weight: 700;
 }
 
-@media (max-width: 640px) {
-  .grafik__baris {
-    grid-template-columns: 104px minmax(0, 1fr) 36px;
-    gap: 8px;
+.grafik__petunjuk--kiri {
+  transform: translate(calc(-100% - 14px), -50%);
+}
+
+@media (max-width: 1080px) {
+  .grafik-pasangan {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .grafik-pie__gambar {
+    flex-basis: 140px;
+    width: 140px;
+    margin-inline: auto;
   }
 }

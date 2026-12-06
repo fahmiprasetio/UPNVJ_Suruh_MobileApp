@@ -36,10 +36,22 @@ export type StatusOrder =
   | 'Selesai'
   | 'Batal';
 
-/** Satu batang sebaran order menurut status, dari `RingkasanStatusOrderResponse`. */
+/** Satu potongan sebaran order menurut status, dari `RingkasanStatusOrderResponse`. */
 export interface RingkasanStatusOrder {
   status: StatusOrder;
   jumlah: number;
+}
+
+/**
+ * Order yang masuk pada satu bulan, beserta sebaran statusnya sekarang.
+ *
+ * [bulan] berbentuk `yyyy-MM` dan sengaja bukan tanggal: yang dibaca diagram cuma bulan,
+ * dan tanggal akan mengundang pertanyaan soal zona waktu.
+ */
+export interface RingkasanBulananOrder {
+  bulan: string;
+  total: number;
+  perStatus: RingkasanStatusOrder[];
 }
 
 export type StatusPenawaran =
