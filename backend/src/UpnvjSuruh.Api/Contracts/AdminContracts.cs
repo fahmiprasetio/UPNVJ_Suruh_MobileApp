@@ -230,3 +230,46 @@ public record TangguhkanAkunRequest
     [MaxLength(BatasMasukan.Deskripsi)]
     public string Alasan { get; init; } = string.Empty;
 }
+
+/// <summary>
+/// Satu potongan ringkasan: berapa order yang sedang berstatus ini.
+/// </summary>
+/// <remarks>
+/// Status dikirim sebagai nama enum, sama seperti seluruh API ini. Status yang tidak punya
+/// order tidak disertakan: potongan seluas nol derajat tidak memberi tahu apa pun kecuali
+/// bahwa status itu tidak pernah dipakai, dan diagram yang penuh potongan kosong lebih sulit
+/// dibaca daripada diagram yang hanya menyebut yang ada.
+/// </remarks>
+public record RingkasanStatusOrderResponse(OrderStatus Status, int Jumlah);
+
+/// <summary>
+/// Rentang bulan yang diminta untuk diagram tren order.
+/// </summary>
+/// <remarks>
+/// Berbulan-bulan, bukan bertanggal: yang ditanyakan diagram ini adalah "bagaimana order
+/// masuk dari bulan ke bulan", dan batas atasnya menjaga satu permintaan tetap murah
+/// sekalipun ada yang menebak-nebak parameternya.
+/// </remarks>
+public record PermintaanRingkasanBulanan
+{
+    [Range(1, 24, ErrorMessage = "Ringkasan bulanan paling banyak 24 bulan.")]
+    public int Bulan { get; init; } = 6;
+}
+
+/// <summary>
+/// Order yang masuk pada satu bulan, beserta sebaran statusnya saat ini.
+/// </summary>
+/// <remarks>
+/// Dikelompokkan menurut bulan pembuatan order, karena pertanyaan diagramnya "berapa order
+/// yang masuk bulan itu". Status yang tercatat adalah status SEKARANG, bukan status saat
+/// order dibuat: order yang masuk Januari lalu dan baru selesai minggu ini tetap dihitung
+/// sebagai order Januari, dengan status Selesai.
+/// </remarks>
+/// <param name="Bulan">Bulan dalam bentuk <c>yyyy-MM</c>, supaya tidak bergantung pada
+/// zona waktu pembacanya saat mengubahnya menjadi label.</param>
+/// <param name="Total">Seluruh order pada bulan itu.</param>
+/// <param name="PerStatus">Rincian per status untuk keterangan saat titiknya disentuh.</param>
+public record RingkasanBulananOrderResponse(
+    string Bulan,
+    int Total,
+    IReadOnlyList<RingkasanStatusOrderResponse> PerStatus);
