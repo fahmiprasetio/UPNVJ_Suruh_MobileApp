@@ -20,7 +20,7 @@ import type { Jalur, StatusOrder } from '../inti/tipe';
  * Warna tidak pernah jadi satu-satunya penanda: tulisannya tetap menyebut statusnya.
  */
 export function LencanaStatus({ status }: { status: StatusOrder }) {
-  return <span className={'lencana lencana--' + nada(status)}>{labelStatus(status)}</span>;
+  return <span className={'lencana lencana--' + nadaStatus(status)}>{labelStatus(status)}</span>;
 }
 
 export function LencanaJalur({ jalur }: { jalur: Jalur }) {
@@ -31,9 +31,15 @@ export function LencanaJalur({ jalur }: { jalur: Jalur }) {
   );
 }
 
-type Nada = 'utang' | 'proses' | 'jalan' | 'selesai' | 'akhir';
+export type Nada = 'utang' | 'proses' | 'jalan' | 'selesai' | 'akhir';
 
-function nada(status: StatusOrder): Nada {
+/**
+ * Nada warna satu status, dipakai lencana dan diagram batang.
+ *
+ * Diekspor supaya dua tempat yang menggambar status yang sama tidak memilih warna yang
+ * berbeda untuk keadaan yang sama.
+ */
+export function nadaStatus(status: StatusOrder): Nada {
   switch (status) {
     case 'MenungguPembayaran':
       return 'utang';

@@ -15,6 +15,8 @@ import type {
   PerubahanStatusOrder,
   Pesan,
   RekapPayout,
+  RingkasanStatusOrder,
+  RingkasanBulananOrder,
   RincianPayout,
   StatusOrder,
   StatusVerifikasi,
@@ -85,6 +87,33 @@ export function daftarOrder(
     },
     sinyal,
   });
+}
+
+/**
+ * Jumlah order per status, dari seluruh order yang ada.
+ *
+ * Terpisah dari [daftarOrder] karena daftar itu terpotong per halaman dan bisa sedang
+ * disaring. Angka yang dihitung dari halaman yang terlihat akan berubah setiap penyaring
+ * diganti, padahal keadaannya sama.
+ */
+export function ringkasanStatusOrder(
+  api: KlienApi,
+  sinyal?: AbortSignal,
+): Promise<RingkasanStatusOrder[]> {
+  return api.minta<RingkasanStatusOrder[]>('/api/admin/orders/ringkasan-status', { sinyal });
+}
+
+/**
+ * Jumlah order per bulan, beserta rincian statusnya, untuk diagram tren.
+ *
+ * Rentangnya ditentukan server supaya dua permukaan yang membukanya tidak menjawab dengan
+ * panjang sumbu-x yang berbeda.
+ */
+export function ringkasanBulananOrder(
+  api: KlienApi,
+  sinyal?: AbortSignal,
+): Promise<RingkasanBulananOrder[]> {
+  return api.minta<RingkasanBulananOrder[]>('/api/admin/orders/ringkasan-bulanan', { sinyal });
 }
 
 export function ambilOrder(api: KlienApi, id: string, sinyal?: AbortSignal): Promise<Order> {

@@ -1,6 +1,10 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using UpnvjSuruh.Api.Auth;
@@ -66,6 +70,29 @@ public class AdminOrderTests(DatabaseApiFactory pabrik) : IClassFixture<Database
     private static Task<HalamanResponse<OrderResponse>?> DaftarAsync(HttpClient admin, string kueri) =>
         admin.GetFromJsonAsync<HalamanResponse<OrderResponse>>($"/api/admin/orders?{kueri}");
 
+    // API mengirim enum sebagai nama; opsi bawaan `GetFromJsonAsync` membaca enum sebagai
+    // angka, jadi pembacaannya diberi pengubah yang sama dengan yang dipasang server.
+    private static readonly JsonSerializerOptions OpsiEnum = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    private static async Task<Dictionary<OrderStatus, int>> RingkasanAsync(HttpClient admin)
+    {
+        var baris = await admin.GetFromJsonAsync<List<RingkasanStatusOrderResponse>>(
+            "/api/admin/orders/ringkasan-status", OpsiEnum);
+        return baris!.ToDictionary(b => b.Status, b => b.Jumlah);
+    }
+
+    private static async Task<List<RingkasanBulananOrderResponse>> BulananAsync(
+        HttpClient admin, int bulan = 6) =>
+        (await admin.GetFromJsonAsync<List<RingkasanBulananOrderResponse>>(
+            $"/api/admin/orders/ringkasan-bulanan?bulan={bulan}", OpsiEnum))!;
+
+    /// <summary>Kunci bulan berjalan, dalam bentuk yang dipakai endpoint.</summary>
+    private static string BulanIni() =>
+        DateTime.UtcNow.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+
     // --- Penjagaan ---
 
     [Fact]
@@ -91,6 +118,139 @@ public class AdminOrderTests(DatabaseApiFactory pabrik) : IClassFixture<Database
     }
 
     // --- Daftar pemantauan ---
+
+    [Fact]
+    public async Task RingkasanStatusMenghitungOrderMenurutStatusnya()
+    {
+        var klien = await AkunAsync(UserRole.Klien);
+        var admin = await AkunAsync(UserRole.Admin);
+
+        // Selisih, bukan angka mutlak: basis data kelas ini dipakai bersama tes lain, jadi
+        // order dari tes sebelumnya sudah ikut terhitung dan angka yang dipatok mati akan
+        // gagal hanya karena urutan jalan tes berubah.
+        var sebelum = await RingkasanAsync(admin);
+
+        var selesai = await PermintaanJalurBAsync(klien);
+        var batal = await PermintaanJalurBAsync(klien);
+
+        using (var lingkup = pabrik.Services.CreateScope())
+        {
+            var db = lingkup.ServiceProvider.GetRequiredService<AppDbContext>();
+            (await db.Orders.SingleAsync(o => o.Id == selesai.Id)).Status = OrderStatus.Selesai;
+            (await db.Orders.SingleAsync(o => o.Id == batal.Id)).Status = OrderStatus.Batal;
+            await db.SaveChangesAsync();
+        }
+
+        var sesudah = await RingkasanAsync(admin);
+
+        Assert.Equal(
+            sebelum.GetValueOrDefault(OrderStatus.Selesai) + 1,
+            sesudah.GetValueOrDefault(OrderStatus.Selesai));
+        Assert.Equal(
+            sebelum.GetValueOrDefault(OrderStatus.Batal) + 1,
+            sesudah.GetValueOrDefault(OrderStatus.Batal));
+    }
+
+    [Fact]
+    public async Task RingkasanStatusTidakMenyertakanStatusTanpaOrder()
+    {
+        var admin = await AkunAsync(UserRole.Admin);
+
+        var baris = await admin.GetFromJsonAsync<List<RingkasanStatusOrderResponse>>(
+            "/api/admin/orders/ringkasan-status", OpsiEnum);
+
+        Assert.All(baris!, b => Assert.True(b.Jumlah > 0));
+    }
+
+    [Fact]
+    public async Task RingkasanStatusTertutupUntukBukanAdmin()
+    {
+        var bukanAdmin = await AkunAsync(UserRole.Klien);
+
+        var jawaban = await bukanAdmin.GetAsync("/api/admin/orders/ringkasan-status");
+
+        Assert.Equal(HttpStatusCode.Forbidden, jawaban.StatusCode);
+    }
+
+    [Fact]
+    public async Task RingkasanBulananMenghitungOrderBulanIni()
+    {
+        var klien = await AkunAsync(UserRole.Klien);
+        var admin = await AkunAsync(UserRole.Admin);
+
+        // Selisih, bukan angka mutlak, dengan alasan yang sama seperti ringkasan status:
+        // basis data kelas ini dipakai bersama tes lain.
+        var bulan = BulanIni();
+        var sebelum = (await BulananAsync(admin)).Single(b => b.Bulan == bulan);
+
+        var selesai = await PermintaanJalurBAsync(klien);
+        var batal = await PermintaanJalurBAsync(klien);
+
+        using (var lingkup = pabrik.Services.CreateScope())
+        {
+            var db = lingkup.ServiceProvider.GetRequiredService<AppDbContext>();
+            (await db.Orders.SingleAsync(o => o.Id == selesai.Id)).Status = OrderStatus.Selesai;
+            (await db.Orders.SingleAsync(o => o.Id == batal.Id)).Status = OrderStatus.Batal;
+            await db.SaveChangesAsync();
+        }
+
+        var sesudah = (await BulananAsync(admin)).Single(b => b.Bulan == bulan);
+
+        Assert.Equal(sebelum.Total + 2, sesudah.Total);
+        Assert.Equal(
+            Jumlah(sesudah, OrderStatus.Selesai),
+            Jumlah(sebelum, OrderStatus.Selesai) + 1);
+        Assert.Equal(
+            Jumlah(sesudah, OrderStatus.Batal),
+            Jumlah(sebelum, OrderStatus.Batal) + 1);
+    }
+
+    [Fact]
+    public async Task RingkasanBulananMenyertakanBulanTanpaOrderDanBerurutan()
+    {
+        var admin = await AkunAsync(UserRole.Admin);
+
+        var baris = await BulananAsync(admin, bulan: 3);
+
+        Assert.Equal(3, baris.Count);
+        Assert.All(baris, b =>
+        {
+            Assert.Matches(@"^\d{4}-\d{2}$", b.Bulan);
+            // Total adalah jumlah rinciannya, bukan angka lain yang kebetulan berdekatan.
+            Assert.Equal(b.PerStatus.Sum(s => s.Jumlah), b.Total);
+            Assert.All(b.PerStatus, s => Assert.True(s.Jumlah > 0));
+        });
+
+        // Bulan berjalan di ujung, dan urutannya menaik seperti sumbu-x diagramnya.
+        Assert.Equal(BulanIni(), baris[^1].Bulan);
+        Assert.Equal(baris.Select(b => b.Bulan).OrderBy(b => b, StringComparer.Ordinal), baris.Select(b => b.Bulan));
+    }
+
+    [Fact]
+    public async Task RingkasanBulananTertutupUntukBukanAdmin()
+    {
+        var bukanAdmin = await AkunAsync(UserRole.Klien);
+
+        var jawaban = await bukanAdmin.GetAsync("/api/admin/orders/ringkasan-bulanan");
+
+        Assert.Equal(HttpStatusCode.Forbidden, jawaban.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(25)]
+    public async Task RingkasanBulananMenolakRentangDiLuarBatas(int bulan)
+    {
+        var admin = await AkunAsync(UserRole.Admin);
+
+        var jawaban = await admin.GetAsync($"/api/admin/orders/ringkasan-bulanan?bulan={bulan}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, jawaban.StatusCode);
+    }
+
+    private static int Jumlah(RingkasanBulananOrderResponse bulan, OrderStatus status) =>
+        bulan.PerStatus.SingleOrDefault(s => s.Status == status)?.Jumlah ?? 0;
+
 
     [Fact]
     public async Task PermintaanJalurBMunculDiDaftarAdmin()
