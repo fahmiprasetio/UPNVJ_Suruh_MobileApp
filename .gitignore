@@ -70,3 +70,7 @@ AGENTS.md
 *.ps1
 
 cara_setup_apliaksi.md
+
+# Kredensial Firebase Admin SDK lokal - dilarang masuk repositori
+*-firebase-adminsdk-*.json
+google-services.json
