@@ -1,0 +1,14 @@
+**
+!src/
+!src/UpnvjSuruh.Api/
+!src/UpnvjSuruh.Api/**
+**/bin/
+**/obj/
+**/berkas/
+**/Properties/launchSettings.json
+**/appsettings.Development.json
+**/.env*
+**/*.jks
+**/*.pfx
+**/*.pem
+**/secrets.json
